@@ -13,8 +13,16 @@ on:
           - test
           - stop
 
+  # AI 연결 완료 후 활성화
+  # schedule:
+  #   - cron: '30 12 * * *'
+
 permissions:
   contents: read
+
+concurrency:
+  group: slack-bot
+  cancel-in-progress: false
 
 jobs:
   bot:
@@ -26,6 +34,10 @@ jobs:
         uses: actions/checkout@v6
         with:
           persist-credentials: false
+
+      - name: Check Python syntax
+        run: |
+          python3 -m py_compile main.py history.py bot_config.py members.py deadlines.py formatter.py
 
       - name: Run Slack bot
         env:
@@ -39,6 +51,6 @@ jobs:
           BOT_OPERATING_DAYS: ${{ vars.BOT_OPERATING_DAYS }}
           BOT_MODE: ${{ vars.BOT_MODE }}
 
-          BOT_ACTION: ${{ inputs.action }}
+          BOT_ACTION: ${{ inputs.action || 'run' }}
 
         run: python3 main.py
