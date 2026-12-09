@@ -267,16 +267,25 @@ def run_daily(analysis):
             + message
         )
     
-    # 전달할 내용이 없으면 발송 생략
-    if message.strip() == "*오늘 하루 요약*":
+
+    # 오후 10시 통합 알림 예약
+    if message.strip() != "*오늘 하루 요약*":
+
+        if mode == "test":
+            message = "*[테스트]*\n\n" + message
+
+        schedule_message(channel, message, send_at)
+
+    else:
         print("새로운 내용이나 변경 사항이 없습니다.")
-        return
 
-    if mode == "test":
-        message = "*[테스트]*\n\n" + message
-
-    # 오후 10시 발송 예약
-    schedule_message(channel, message, send_at)
+    # 개별 업무 마감 알림 예약
+    schedule_task_reminders(
+        analysis.get("pending_tasks", analysis.get("tasks", [])),
+        members,
+        config,
+        channel
+    )
 
 
 # 통합 알림 테스트
