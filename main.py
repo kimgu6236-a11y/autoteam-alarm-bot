@@ -153,6 +153,72 @@ def build_message(analysis, members, mode="test"):
 
 
 
+# 개별 업무 마감 알림 예약
+def schedule_task_reminders(tasks, members, config, channel):
+    now = datetime.now(KST)
+
+    daily_time = now.replace(
+        hour=22, minute=0, second=0, microsecond=0
+    )
+
+    next_check = (now + timedelta(days=1)).replace(
+        hour=21, minute=30, second=0, microsecond=0
+    )
+
+    for item in tasks:
+        task = dict(item)
+
+        if task.get("status") in ("completed", "cancelled"):
+            continue
+
+        info = deadline_info(
+            task.get("deadline"),
+            task["source_time"]
+        )
+
+        deadline = info["deadline"]
+        send_at = info["reminder_at"]
+
+        # 정확한 마감 시간이 없는 업무 제외
+        if deadline is None:
+            continue
+
+        # 이미 지난 알림 시간 제외
+        if send_at <= now:
+            continue
+
+        # 오후 10시 통합 알림과 중복 방지
+        if send_at == daily_time:
+            continue
+
+        # 다음 분석 이후의 알림은 다음 실행에서 처리
+        if send_at >= next_check:
+            continue
+
+        # 운영 종료 이후 발송 금지
+        if config["end"] and send_at >= config["end"]:
+            continue
+
+        task["deadline"] = deadline.strftime("%m/%d %H:%M")
+        task["content_changed"] = False
+        task["deadline_changed"] = False
+
+        body = format_tasks(
+            [task], members, config["mode"]
+        )
+
+        if not body:
+            continue
+
+        message = "*마감 2시간 전 알림*\n\n" + body
+
+        if config["mode"] == "test":
+            message = "*[테스트]*\n\n" + message
+
+        schedule_message(channel, message, send_at)
+
+
+
 # 운영 기간에 따른 통합 알림 예약
 def run_daily(analysis):
     config = get_config()
