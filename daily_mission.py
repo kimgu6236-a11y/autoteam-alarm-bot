@@ -7,11 +7,12 @@ from datetime import datetime, timedelta, timezone
 
 TOKEN = os.environ["SLACK_BOT_TOKEN"]
 TEST_USER_ID = os.environ["TEST_USER_ID"]
+QUICK_TEST = os.getenv("QUICK_TEST") == "true"
 
 KST = timezone(timedelta(hours=9))
 
 
-# Slack API 통신 함수
+# Slack API 통신
 def slack_api(method, params=None):
     request = urllib.request.Request(
         "https://slack.com/api/" + method,
@@ -28,39 +29,54 @@ def slack_api(method, params=None):
     return result
 
 
-# 다음 평일 오전 10시 계산
 now = datetime.now(KST)
-send_at = now.replace(
-    hour=10, minute=0, second=0, microsecond=0
-)
 
-while send_at <= now + timedelta(minutes=1) or send_at.weekday() >= 5:
-    send_at += timedelta(days=1)
-
-deadline = send_at.replace(hour=12)
-
-# 1분 뒤 발송 테스트
-if os.getenv("QUICK_TEST") == "true":
+# 테스트 모드
+if QUICK_TEST:
     send_at = now + timedelta(minutes=1)
     deadline = send_at + timedelta(hours=2)
+    title = "[테스트 - 데일리 미션 알림]"
 
-# 테스트용 DM 열기
+# 정규 알림 모드
+else:
+    if now.weekday() >= 5:
+        print("주말에는 알림을 예약하지 않습니다.")
+        raise SystemExit(0)
+
+    send_at = now.replace(
+        hour=22, minute=0, second=0, microsecond=0
+    )
+
+    if send_at <= now:
+        print("오늘의 알림 시간이 이미 지났습니다.")
+        raise SystemExit(0)
+
+    deadline = send_at + timedelta(hours=2)
+    title = "[데일리 미션 알림]"
+
+
+# 테스트 사용자와 DM 열기
 dm = slack_api("conversations.open", {
     "users": TEST_USER_ID
 })
 
 channel = dm["channel"]["id"]
 
+
 # 알림 메시지 구성
 message = (
-    "*[데일리 미션 알림]*\n\n"
+    f"*{title}*\n\n"
     "데일리 미션 마감 2시간 전입니다.\n\n"
     "업무: 데일리 미션 수행 및 제출\n"
     f"마감: {deadline:%Y-%m-%d %H:%M} (한국 시간)\n\n"
     "마감 시간까지 미션을 완료해주세요."
 )
 
-# 기존 예약 확인
+if QUICK_TEST:
+    message += "\n\n※ 실제 마감이 아닌 테스트입니다."
+
+
+# 중복 예약 확인
 cursor = ""
 
 while True:
@@ -75,7 +91,7 @@ while True:
             int(item["post_at"]) == int(send_at.timestamp())
             and item.get("text") == message
         ):
-            print("이미 예약된 데일리 미션입니다.")
+            print("이미 예약된 알림입니다.")
             raise SystemExit(0)
 
     cursor = result.get(
@@ -85,7 +101,8 @@ while True:
     if not cursor:
         break
 
-# 데일리 미션 알림 예약
+
+# DM 예약 발송
 slack_api("chat.scheduleMessage", {
     "channel": channel,
     "text": message,
