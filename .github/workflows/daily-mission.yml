@@ -1,0 +1,31 @@
+
+name: Daily Mission Reminder
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 12 * * 0-4'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-mission
+  cancel-in-progress: false
+
+jobs:
+  reminder:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Load repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Schedule daily mission
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          TEST_USER_ID: ${{ secrets.TEST_USER_ID }}
+        run: python3 daily_mission.py
