@@ -1,5 +1,5 @@
 
-name: Slack Connection Test
+name: Slack Bot Test
 
 on:
   workflow_dispatch:
@@ -18,9 +18,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Run Slack test
+      - name: Test Slack bot
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
-          SLACK_CHANNEL_ID: ${{ secrets.SLACK_CHANNEL_ID }}
           TEST_USER_ID: ${{ secrets.TEST_USER_ID }}
-        run: python3 test_slack.py
+          TEAM_MEMBERS: ${{ secrets.TEAM_MEMBERS }}
+          BOT_MODE: ${{ vars.BOT_MODE }}
+        run: python3 main.py
