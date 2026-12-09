@@ -3,8 +3,15 @@ name: Daily Mission Reminder
 
 on:
   workflow_dispatch:
+    inputs:
+      quick_test:
+        description: '1분 뒤 알림 테스트'
+        required: true
+        type: boolean
+        default: true
+
   schedule:
-    - cron: '17 12 * * 0-4'
+    - cron: '17 0 * * 1-5'
 
 permissions:
   contents: read
@@ -28,4 +35,5 @@ jobs:
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
           TEST_USER_ID: ${{ secrets.TEST_USER_ID }}
+          QUICK_TEST: ${{ github.event_name == 'workflow_dispatch' && inputs.quick_test }}
         run: python3 daily_mission.py
