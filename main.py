@@ -281,7 +281,25 @@ def run_daily(analysis):
 
 # 통합 알림 테스트
 if __name__ == "__main__":
+    # 봇 운영 중지 및 예약 취소
+    if os.getenv("BOT_ACTION") == "stop":
+        if os.getenv("BOT_ACTIVE") != "false":
+            raise RuntimeError("BOT_ACTIVE를 false로 변경해주세요.")
 
+        # 팀 채널 예약 취소
+        cancel_scheduled_messages(
+            os.environ["SLACK_CHANNEL_ID"]
+        )
+
+        # 테스트 DM 예약 취소
+        dm = slack_api("conversations.open", {
+            "users": os.environ["TEST_USER_ID"]
+        })
+
+        cancel_scheduled_messages(dm["channel"]["id"])
+
+        print("봇 운영 중지 및 예약 취소 완료")
+        raise SystemExit(0)
     if os.getenv("BOT_MODE") != "test":
         raise RuntimeError("테스트 모드에서만 실행할 수 있습니다.")
 
