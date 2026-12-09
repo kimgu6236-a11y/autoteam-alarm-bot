@@ -31,6 +31,76 @@ def slack_api(method, params):
     return result
 
 
+
+# 기존 예약 메시지 조회
+def get_scheduled_messages(channel):
+    messages = []
+    cursor = ""
+
+    while True:
+        params = {"channel": channel, "limit": 100}
+
+        if cursor:
+            params["cursor"] = cursor
+
+        result = slack_api(
+            "chat.scheduledMessages.list", params
+        )
+
+        messages.extend(
+            result.get("scheduled_messages", [])
+        )
+
+        cursor = result.get(
+            "response_metadata", {}
+        ).get("next_cursor", "")
+
+        if not cursor:
+            return messages
+
+
+# 알림 예약 및 중복 방지
+def schedule_message(channel, message, send_at):
+    post_at = int(send_at.timestamp())
+
+    if post_at <= datetime.now(KST).timestamp():
+        print("이미 지난 알림 시간입니다.")
+        return False
+
+    for item in get_scheduled_messages(channel):
+        if (
+            int(item["post_at"]) == post_at
+            and item.get("text") == message
+        ):
+            print("동일한 알림이 이미 예약되어 있습니다.")
+            return False
+
+    slack_api("chat.scheduleMessage", {
+        "channel": channel,
+        "text": message,
+        "post_at": post_at,
+        "link_names": 0
+    })
+
+    print("알림 예약 성공:", send_at)
+    return True
+
+
+# 지정된 채널에 남아 있는 봇의 예약 취소
+def cancel_scheduled_messages(channel):
+    count = 0
+
+    for item in get_scheduled_messages(channel):
+        slack_api("chat.deleteScheduledMessage", {
+            "channel": channel,
+            "scheduled_message_id": item["id"]
+        })
+
+        count += 1
+
+    print("취소된 예약 수:", count)
+
+
 # 통합 알림 메시지 생성
 def build_message(analysis, members, mode="test"):
     sections = ["*오늘 하루 요약*"]
