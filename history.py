@@ -4,6 +4,7 @@ import json
 import urllib.request
 import urllib.parse
 from datetime import datetime, timedelta, timezone
+
 from bot_config import get_config, can_run
 
 TOKEN = os.environ["SLACK_BOT_TOKEN"]
@@ -15,11 +16,14 @@ REFERENCE_DAYS = 3
 
 # Slack API 통신
 def slack_api(method, params=None):
+
     query = urllib.parse.urlencode(params or {})
 
     request = urllib.request.Request(
         "https://slack.com/api/" + method + "?" + query,
-        headers={"Authorization": "Bearer " + TOKEN}
+        headers={
+            "Authorization": "Bearer " + TOKEN
+        }
     )
 
     with urllib.request.urlopen(request, timeout=30) as response:
@@ -33,12 +37,14 @@ def slack_api(method, params=None):
     return result
 
 
-# 지정된 기간의 채팅 수집
+# 지정된 기간의 슬랙 메시지 수집
 def collect_messages(oldest, latest):
+
     messages = {}
     cursor = ""
 
     while True:
+
         params = {
             "channel": CHANNEL_ID,
             "oldest": str(oldest),
@@ -50,9 +56,12 @@ def collect_messages(oldest, latest):
         if cursor:
             params["cursor"] = cursor
 
-        result = slack_api("conversations.history", params)
+        result = slack_api(
+            "conversations.history", params
+        )
 
         for msg in result.get("messages", []):
+
             ts = msg.get("ts")
             text = msg.get("text", "").strip()
 
@@ -62,7 +71,6 @@ def collect_messages(oldest, latest):
             if not oldest <= float(ts) < latest:
                 continue
 
-            # 봇 메시지와 사람 메시지 구분
             is_bot = bool(
                 msg.get("bot_id")
                 or msg.get("bot_profile")
@@ -71,6 +79,7 @@ def collect_messages(oldest, latest):
             )
 
             if not is_bot:
+
                 if not msg.get("user"):
                     continue
 
@@ -97,8 +106,12 @@ def collect_messages(oldest, latest):
         ).get("next_cursor", "")
 
         if not cursor:
+
             if result.get("has_more"):
-                raise RuntimeError("채팅 수집이 완료되지 않았습니다.")
+                raise RuntimeError(
+                    "채팅 수집이 완료되지 않았습니다."
+                )
+
             break
 
     return sorted(
@@ -107,15 +120,16 @@ def collect_messages(oldest, latest):
     )
 
 
-# 운영 기간에 따른 데이터 분리
+# 운영 기간 및 이전 참고 메시지 분류
 def collect_operating_messages(config, diagnostic=False):
+
     now = datetime.now(KST)
     start = config["start"]
 
     data = {
         "reference_bots": [],
         "reference_humans": [],
-        "operating_messages": []
+        "operating_messages": [],
         "previous_outputs": []
     }
 
@@ -128,7 +142,9 @@ def collect_operating_messages(config, diagnostic=False):
     if not diagnostic and not can_run(config):
         return data
 
-    reference_start = start - timedelta(days=REFERENCE_DAYS)
+    reference_start = start - timedelta(
+        days=REFERENCE_DAYS
+    )
 
     messages = collect_messages(
         reference_start.timestamp(),
@@ -137,7 +153,7 @@ def collect_operating_messages(config, diagnostic=False):
 
     for msg in messages:
 
-        # 운영 시작 이전 자료
+        # 이전 운영 기간
         if float(msg["id"]) < start.timestamp():
 
             if msg["source"] == "bot":
@@ -145,10 +161,10 @@ def collect_operating_messages(config, diagnostic=False):
             else:
                 data["reference_humans"].append(msg)
 
-        # 운영 시작 이후 사람이 작성한 채팅
+        # 현재 운영 기간
         elif msg["source"] == "human":
             data["operating_messages"].append(msg)
-        
+
         elif msg["source"] == "bot":
             data["previous_outputs"].append(msg)
 
@@ -157,6 +173,7 @@ def collect_operating_messages(config, diagnostic=False):
 
 # 채팅 수집 테스트
 if __name__ == "__main__":
+
     config = get_config()
 
     data = collect_operating_messages(
@@ -166,6 +183,23 @@ if __name__ == "__main__":
     print("채팅 수집 성공")
     print("운영 시작:", config["start"])
     print("운영 종료:", config["end"])
-    print("이전 봇 메시지:", len(data["reference_bots"]))
-    print("이전 사람 메시지:", len(data["reference_humans"]))
-    print("현재 운영 메시지:", len(data["operating_messages"]))
+
+    print(
+        "이전 봇 메시지:",
+        len(data["reference_bots"])
+    )
+
+    print(
+        "이전 사람 메시지:",
+        len(data["reference_humans"])
+    )
+
+    print(
+        "현재 운영 메시지:",
+        len(data["operating_messages"])
+    )
+
+    print(
+        "현재 운영 기간 봇 메시지:",
+        len(data["previous_outputs"])
+    )
