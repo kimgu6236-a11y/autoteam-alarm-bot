@@ -55,10 +55,24 @@ dm = slack_api("conversations.open", {
     "users": TEST_USER_ID
 })
 
-# 4. 테스트 메시지 전송
-slack_api("chat.postMessage", {
+
+# 4. 테스트 메시지 예약 발송
+import time
+from datetime import datetime, timezone, timedelta
+
+# 코드 실행 시점으로부터 3분 후
+send_at = int(time.time()) + 180
+
+slack_api("chat.scheduleMessage", {
     "channel": dm["channel"]["id"],
-    "text": "알림 봇 연결 테스트에 성공했습니다."
+    "text": "알림 봇 예약 발송 테스트에 성공했습니다.",
+    "post_at": send_at
 })
 
-print("DM 발송 성공")
+kst = timezone(timedelta(hours=9))
+
+print("DM 예약 성공")
+print("예약 시간:", datetime.fromtimestamp(
+    send_at, kst
+).strftime("%Y-%m-%d %H:%M:%S"))
+
