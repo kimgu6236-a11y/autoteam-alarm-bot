@@ -192,6 +192,15 @@ def run_daily(analysis):
         analysis, members, mode
     )
 
+        # 평일 데일리 미션 알림
+    if now.weekday() < 5:
+        message = (
+            "*데일리 미션*\n"
+            "데일리 미션 수행 및 제출 "
+            "`(마감기한 : 오늘 24:00)`\n\n"
+            + message
+        )
+    
     # 전달할 내용이 없으면 발송 생략
     if message.strip() == "*오늘 하루 요약*":
         print("새로운 내용이나 변경 사항이 없습니다.")
