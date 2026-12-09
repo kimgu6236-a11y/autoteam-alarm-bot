@@ -182,7 +182,7 @@ pending_tasks의 각 업무도 tasks와 동일한 구조를 사용합니다.
 """
 
     payload = {
-        "registered_members": list(members.keys()),
+        "registered_members": members,
         "current_time": datetime.now(KST).isoformat(),
         "messages": data
     }
