@@ -27,6 +27,10 @@ def parse_deadline(raw, source_time):
         r"|(?:(?:이번|다음)\s*주\s*)?[월화수목금토일]요일)"
     )
 
+    # 날짜만 명시된 경우 해당 날짜 자정으로 처리
+    if re.fullmatch(date_pattern, text):
+        text += " 자정"
+
     match = re.fullmatch(
         rf"({date_pattern})\s+(.+)", text
     )
@@ -138,3 +142,19 @@ def reminder_time(deadline):
         return None
 
     return deadline - timedelta(hours=2)
+
+
+# 알림에 표시할 마감 정보 생성
+def deadline_info(raw, source_time):
+    raw = (raw or "").strip()
+    deadline = parse_deadline(raw, source_time)
+
+    return {
+        "original": raw,
+        "deadline": deadline,
+        "display": (
+            deadline.strftime("%Y-%m-%d %H:%M")
+            if deadline else raw or "미정"
+        ),
+        "reminder_at": reminder_time(deadline)
+    }
