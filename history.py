@@ -106,17 +106,42 @@ def collect_messages(oldest, latest):
     )
 
 
-# 채팅 수집 테스트
-if __name__ == "__main__":
-    now = datetime.now(KST)
-    oldest = now - timedelta(hours=24)
 
-    messages = collect_messages(
-        oldest.timestamp(),
+from bot_config import get_config, can_run
+
+
+# 운영 기간 내 채팅 수집
+def collect_operating_messages(config, diagnostic=False):
+    now = datetime.now(KST)
+
+    if now < config["start"]:
+        print("운영 시작 전입니다.")
+        return []
+
+    if config["end"] is not None and now >= config["end"]:
+        print("운영 기간이 종료되었습니다.")
+        return []
+
+    if not diagnostic and not can_run(config):
+        print("봇이 비활성화되어 있습니다.")
+        return []
+
+    return collect_messages(
+        config["start"].timestamp(),
         now.timestamp()
     )
 
-    print("슬랙 채팅 수집 성공")
-    print("수집 시작:", oldest)
-    print("수집 종료:", now)
+
+# 채팅 수집 테스트
+if __name__ == "__main__":
+    config = get_config()
+
+    messages = collect_operating_messages(
+        config, diagnostic=True
+    )
+
+    print("운영 시작:", config["start"])
+    print("운영 종료:", config["end"])
+    print("현재 시간:", datetime.now(KST))
+    print("봇 활성화:", config["active"])
     print("수집된 메시지 수:", len(messages))
