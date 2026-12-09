@@ -39,6 +39,11 @@ while send_at <= now + timedelta(minutes=1) or send_at.weekday() >= 5:
 
 deadline = send_at.replace(hour=12)
 
+# 1분 뒤 발송 테스트
+if os.getenv("QUICK_TEST") == "true":
+    send_at = now + timedelta(minutes=1)
+    deadline = send_at + timedelta(hours=2)
+
 # 테스트용 DM 열기
 dm = slack_api("conversations.open", {
     "users": TEST_USER_ID
