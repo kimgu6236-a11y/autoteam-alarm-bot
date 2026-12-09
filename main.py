@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from members import load_members
 from deadlines import deadline_info
 from formatter import format_tasks, clean_text
+from bot_config import get_config, can_run
 
 KST = timezone(timedelta(hours=9))
 
@@ -149,6 +150,58 @@ def build_message(analysis, members, mode="test"):
         sections.append(task_message)
 
     return "\n\n".join(sections)
+
+
+
+# 운영 기간에 따른 통합 알림 예약
+def run_daily(analysis):
+    config = get_config()
+
+    if not can_run(config):
+        print("봇 운영 기간이 아니거나 중지 상태입니다.")
+        return
+
+    now = datetime.now(KST)
+
+    send_at = now.replace(
+        hour=22, minute=0, second=0, microsecond=0
+    )
+
+    if send_at <= now:
+        print("오늘의 알림 시간이 지났습니다.")
+        return
+
+    if config["end"] and send_at >= config["end"]:
+        print("운영 종료 이후에는 예약하지 않습니다.")
+        return
+
+    members = load_members()
+    mode = config["mode"]
+
+    # 발송 위치 결정
+    if mode == "test":
+        dm = slack_api("conversations.open", {
+            "users": os.environ["TEST_USER_ID"]
+        })
+        channel = dm["channel"]["id"]
+    else:
+        channel = os.environ["SLACK_CHANNEL_ID"]
+
+    # 통합 알림 생성
+    message = build_message(
+        analysis, members, mode
+    )
+
+    # 전달할 내용이 없으면 발송 생략
+    if message.strip() == "*오늘 하루 요약*":
+        print("새로운 내용이나 변경 사항이 없습니다.")
+        return
+
+    if mode == "test":
+        message = "*[테스트]*\n\n" + message
+
+    # 오후 10시 발송 예약
+    schedule_message(channel, message, send_at)
 
 
 # 통합 알림 테스트
