@@ -116,6 +116,7 @@ def collect_operating_messages(config, diagnostic=False):
         "reference_bots": [],
         "reference_humans": [],
         "operating_messages": []
+        "previous_outputs": []
     }
 
     if now < start:
@@ -147,6 +148,9 @@ def collect_operating_messages(config, diagnostic=False):
         # 운영 시작 이후 사람이 작성한 채팅
         elif msg["source"] == "human":
             data["operating_messages"].append(msg)
+        
+        elif msg["source"] == "bot":
+            data["previous_outputs"].append(msg)
 
     return data
 
