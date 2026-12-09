@@ -22,4 +22,10 @@ jobs:
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
           SLACK_CHANNEL_ID: ${{ secrets.SLACK_CHANNEL_ID }}
+
+          BOT_ACTIVE: ${{ vars.BOT_ACTIVE }}
+          BOT_START_DATE: ${{ vars.BOT_START_DATE }}
+          BOT_OPERATING_DAYS: ${{ vars.BOT_OPERATING_DAYS }}
+          BOT_MODE: ${{ vars.BOT_MODE }}
+
         run: python3 history.py
