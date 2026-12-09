@@ -4,11 +4,13 @@ import json
 import urllib.request
 import urllib.parse
 from datetime import datetime, timedelta, timezone
+from bot_config import get_config, can_run
 
 TOKEN = os.environ["SLACK_BOT_TOKEN"]
 CHANNEL_ID = os.environ["SLACK_CHANNEL_ID"]
 
 KST = timezone(timedelta(hours=9))
+REFERENCE_DAYS = 3
 
 
 # Slack API 통신
@@ -31,7 +33,7 @@ def slack_api(method, params=None):
     return result
 
 
-# 지정된 시간 범위의 채팅 수집
+# 지정된 기간의 채팅 수집
 def collect_messages(oldest, latest):
     messages = {}
     cursor = ""
@@ -41,53 +43,53 @@ def collect_messages(oldest, latest):
             "channel": CHANNEL_ID,
             "oldest": str(oldest),
             "latest": str(latest),
+            "inclusive": "true",
             "limit": 100
         }
 
         if cursor:
             params["cursor"] = cursor
 
-        result = slack_api(
-            "conversations.history", params
-        )
+        result = slack_api("conversations.history", params)
 
         for msg in result.get("messages", []):
-
-            # 봇과 앱이 작성한 메시지 제외
-            if msg.get("bot_id") or msg.get("app_id"):
-                continue
-
-            if msg.get("subtype") == "bot_message":
-                continue
-
-            # 사용자 메시지만 수집
-            if not msg.get("user"):
-                continue
-
-            # 입장, 퇴장 등 시스템 메시지 제외
-            if msg.get("subtype") not in (
-                None, "file_share", "me_message"
-            ):
-                continue
-
+            ts = msg.get("ts")
             text = msg.get("text", "").strip()
 
-            if not text:
+            if not ts or not text:
                 continue
 
-            ts = msg["ts"]
+            if not oldest <= float(ts) < latest:
+                continue
 
-            # 메시지 ID 기준 중복 제거
+            # 봇 메시지와 사람 메시지 구분
+            is_bot = bool(
+                msg.get("bot_id")
+                or msg.get("bot_profile")
+                or msg.get("app_id")
+                or msg.get("subtype") == "bot_message"
+            )
+
+            if not is_bot:
+                if not msg.get("user"):
+                    continue
+
+                if msg.get("subtype") not in (
+                    None, "file_share", "me_message"
+                ):
+                    continue
+
             messages[ts] = {
                 "id": ts,
-                "user": msg["user"],
+                "user": msg.get("user"),
+                "bot_id": msg.get("bot_id"),
+                "app_id": msg.get("app_id"),
+                "source": "bot" if is_bot else "human",
                 "text": text,
                 "time": datetime.fromtimestamp(
                     float(ts), KST
                 ).isoformat(),
-                "edited": msg.get(
-                    "edited", {}
-                ).get("ts")
+                "edited": msg.get("edited", {}).get("ts")
             }
 
         cursor = result.get(
@@ -99,49 +101,67 @@ def collect_messages(oldest, latest):
                 raise RuntimeError("채팅 수집이 완료되지 않았습니다.")
             break
 
-    # 오래된 메시지부터 정렬
     return sorted(
         messages.values(),
         key=lambda msg: float(msg["id"])
     )
 
 
-
-from bot_config import get_config, can_run
-
-
-# 운영 기간 내 채팅 수집
+# 운영 기간에 따른 데이터 분리
 def collect_operating_messages(config, diagnostic=False):
     now = datetime.now(KST)
+    start = config["start"]
 
-    if now < config["start"]:
-        print("운영 시작 전입니다.")
-        return []
+    data = {
+        "reference_bots": [],
+        "reference_humans": [],
+        "operating_messages": []
+    }
+
+    if now < start:
+        return data
 
     if config["end"] is not None and now >= config["end"]:
-        print("운영 기간이 종료되었습니다.")
-        return []
+        return data
 
     if not diagnostic and not can_run(config):
-        print("봇이 비활성화되어 있습니다.")
-        return []
+        return data
 
-    return collect_messages(
-        config["start"].timestamp(),
+    reference_start = start - timedelta(days=REFERENCE_DAYS)
+
+    messages = collect_messages(
+        reference_start.timestamp(),
         now.timestamp()
     )
+
+    for msg in messages:
+
+        # 운영 시작 이전 자료
+        if float(msg["id"]) < start.timestamp():
+
+            if msg["source"] == "bot":
+                data["reference_bots"].append(msg)
+            else:
+                data["reference_humans"].append(msg)
+
+        # 운영 시작 이후 사람이 작성한 채팅
+        elif msg["source"] == "human":
+            data["operating_messages"].append(msg)
+
+    return data
 
 
 # 채팅 수집 테스트
 if __name__ == "__main__":
     config = get_config()
 
-    messages = collect_operating_messages(
+    data = collect_operating_messages(
         config, diagnostic=True
     )
 
+    print("채팅 수집 성공")
     print("운영 시작:", config["start"])
     print("운영 종료:", config["end"])
-    print("현재 시간:", datetime.now(KST))
-    print("봇 활성화:", config["active"])
-    print("수집된 메시지 수:", len(messages))
+    print("이전 봇 메시지:", len(data["reference_bots"]))
+    print("이전 사람 메시지:", len(data["reference_humans"]))
+    print("현재 운영 메시지:", len(data["operating_messages"]))
