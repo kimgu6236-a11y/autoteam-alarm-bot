@@ -1,14 +1,23 @@
 
-name: Slack Bot Test
+name: Slack Bot Control
 
 on:
   workflow_dispatch:
+    inputs:
+      action:
+        description: '실행할 기능'
+        required: true
+        type: choice
+        default: test
+        options:
+          - test
+          - stop
 
 permissions:
   contents: read
 
 jobs:
-  test:
+  bot:
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
@@ -18,10 +27,18 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Test Slack bot
+      - name: Run Slack bot
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          SLACK_CHANNEL_ID: ${{ secrets.SLACK_CHANNEL_ID }}
           TEST_USER_ID: ${{ secrets.TEST_USER_ID }}
           TEAM_MEMBERS: ${{ secrets.TEAM_MEMBERS }}
+
+          BOT_ACTIVE: ${{ vars.BOT_ACTIVE }}
+          BOT_START_DATE: ${{ vars.BOT_START_DATE }}
+          BOT_OPERATING_DAYS: ${{ vars.BOT_OPERATING_DAYS }}
           BOT_MODE: ${{ vars.BOT_MODE }}
+
+          BOT_ACTION: ${{ inputs.action }}
+
         run: python3 main.py
