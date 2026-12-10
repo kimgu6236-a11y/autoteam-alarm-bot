@@ -23,9 +23,9 @@ on:
           - '1'
           - '2'
 
-  # preview 확인 후에만 활성화 (12:30 UTC = 21:30 KST)
-  # schedule:
-  #   - cron: '30 12 * * *'
+  # 매일 21:07 KST(12:07 UTC)에 실행해 22:00 알림을 예약
+  schedule:
+    - cron: '7 12 * * *'
 
 permissions:
   contents: read
