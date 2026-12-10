@@ -107,13 +107,13 @@ def sync_scheduled_messages(channel, planned):
     for item in outdated:
         if int(item['post_at']) - datetime.now(KST).timestamp() <= 60:
             raise RuntimeError('발송 직전 예약은 변경할 수 없습니다.')
+    for post_at, message in sorted(desired - kept):
+        schedule_message(channel, message, datetime.fromtimestamp(post_at, KST))
     for item in outdated:
         slack_api('chat.deleteScheduledMessage', {
             'channel': channel, 'scheduled_message_id': item['id']
         })
         print('기존 예약 취소')
-    for post_at, message in sorted(desired - kept):
-        schedule_message(channel, message, datetime.fromtimestamp(post_at, KST))
     print('유지된 예약 수:', len(kept))
 
 
@@ -394,6 +394,24 @@ def run_test():
 
 
 # 모델 독립적인 실행 흐름: 모델 호출은 analyzer.py에서 담당합니다.
+# 오늘 22:00 예약 이후에 새로 쓰거나 수정한 대화가 없는지 확인
+def is_up_to_date(config, messages):
+    test = config['mode'] == 'test'
+    channel = get_test_channel() if test else os.environ['SLACK_CHANNEL_ID']
+    send_at = int(datetime.now(KST).replace(hour=22, minute=0, second=0, microsecond=0).timestamp())
+    created = [
+        item['date_created'] for item in get_scheduled_messages(channel)
+        if int(item['post_at']) == send_at and item.get('text', '').startswith(
+            tag('테스트') if test else ('*데일리 미션*', '*오늘 하루 요약*'))
+    ]
+    if not created:
+        return False
+    return all(
+        max(float(m['id']), float(m.get('edited') or 0)) < max(created)
+        for m in messages
+    )
+
+
 def run_pipeline(analyze_json, preview=False):
     config = get_config()
     if not can_run(config):
@@ -405,6 +423,11 @@ def run_pipeline(analyze_json, preview=False):
     from history import collect_operating_messages
     members = load_members()
     data = collect_operating_messages(config)
+    # 자동 실행에서만 적용 (직접 실행하면 항상 새로 만듦)
+    if (not preview and os.getenv('GITHUB_EVENT_NAME') == 'schedule'
+            and is_up_to_date(config, data['operating_messages'])):
+        print('새 대화가 없어 기존 예약을 유지합니다.')
+        return
     prompt, reverse = build_analysis_prompt(data, members)
 
     if not data['operating_messages']:
