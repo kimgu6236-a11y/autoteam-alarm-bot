@@ -96,6 +96,7 @@ def make_private_payload(data, members):
                 'time': message.get('time'),
                 # 외부 사용자의 ID나 원본 반응 사용자 목록은 전달하지 않습니다.
                 'completed_by': sorted({aliases[uid] for uid in message.get('completed_by', [])
-                                        if uid in registered_ids})
+                                        if uid in registered_ids}),
+                'check_users_incomplete': message.get('check_users_incomplete') is True
             })
     return {'registered_members': list(reverse.keys()), 'messages': sanitized}, reverse
