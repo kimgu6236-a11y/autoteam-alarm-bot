@@ -5,8 +5,8 @@ import re
 
 def load_members():
     members = json.loads(os.environ['TEAM_MEMBERS'])
-    if not isinstance(members, dict) or len(members) != 4:
-        raise ValueError('팀원은 4명이어야 합니다.')
+    if not isinstance(members, dict) or not members:
+        raise ValueError('TEAM_MEMBERS에 팀원이 없습니다.')
     for name, user_id in members.items():
         if not name.strip():
             raise ValueError('팀원 이름이 비어 있습니다.')
