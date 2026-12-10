@@ -139,11 +139,14 @@ def build_analysis_prompt(data, members):
 
 [담당자별 업무]
 - 등록된 MEMBER 식별자만 담당자로 사용합니다. 식별자를 변경하지 않습니다.
-- [사용자]는 팀원이 아닌 운영진 등입니다. 이들의 발언은 요약과 팀원 업무의 근거로 사용하되, 이들이 할 일은 어떤 항목에도 포함하지 않고 팀원에게 대신 배정하지 않습니다.
 - 담당자를 임의로 지정하지 않습니다. 업무 수행에 필요한 세부 조건은 유지합니다.
-- 완료되거나 취소된 업무는 제외합니다.
-- 전원, 모두, 각자 등 팀원 전체가 해야 하는 업무는 registered_members 전원에게 한 항목씩 만들고, content, deadline, source_time을 글자까지 똑같이 작성합니다.
-- 같은 업무는 tasks와 pending_tasks에서 content를 똑같이 작성하고, 한 사람에게 중복해서 넣지 않습니다.
+- 완료되거나 취소된 업무는 tasks와 pending_tasks 모두에서 제외합니다.
+- completed_by는 해당 메시지에 체크 반응을 남긴 등록 팀원의 식별자 목록입니다.
+- 해당 업무 지시 메시지에 담당자 본인이 체크했고 완료 대상이 명확하면 해당 담당자의 업무만 완료 처리합니다.
+- 공통 업무에서는 체크하지 않은 담당자의 업무만 남깁니다. 전원이 완료했다면 해당 업무는 제외합니다.
+- 체크한 사람이 담당자가 아니거나, 여러 업무 중 어느 업무를 완료했는지 불명확하면 임의로 완료 처리하지 않습니다.
+- 완료를 알리는 실제 대화도 반영합니다. 이후 재요청·재개된 업무는 최신 상태를 따릅니다.
+- 같은 업무와 같은 마감기한을 가진 담당자는 동일한 업무 내용 및 마감기한 표현을 사용하되, 담당자별 항목으로 반환합니다.
 - 신규 및 변경 업무만 tasks에 포함합니다.
 - 현재 운영 기간에 확인된 미완료 업무는 변경 여부와 관계없이 pending_tasks에 포함합니다.
 - 변경된 업무는 최신 상태만 반환합니다.
@@ -244,7 +247,8 @@ def task_key(task, members):
     member = identify_member(task['owner'], members)
     if member is None:
         return None
-    return member[1], ' '.join(task['content'].split())
+    info = deadline_info(task.get('deadline'), task['source_time'])
+    return member[1], ' '.join(task['content'].split()), info['deadline'] or info['display']
 
 
 def build_message(analysis, members, mode='test', daily_time=None):
@@ -273,10 +277,7 @@ def build_message(analysis, members, mode='test', daily_time=None):
         task['deadline'] = format_deadline(info)
         tasks.append(task)
         included.add(key)
-    new_sources = {
-        (identify_member(t['owner'], members), t['source_time'], t['deadline'])
-        for t in tasks
-    }
+    # 기존 미완료 업무도 원본의 통합 알림 정책에 따라 포함
     if daily_time is not None:
         for item in analysis.get('pending_tasks', []):
             if item.get('status') in ('completed', 'cancelled'):
@@ -289,8 +290,6 @@ def build_message(analysis, members, mode='test', daily_time=None):
             if info['deadline'] and info['deadline'] <= daily_time:
                 continue
             task['deadline'] = format_deadline(info)
-            if (identify_member(task['owner'], members), task['source_time'], task['deadline']) in new_sources:
-                continue
             task['content_changed'] = task['deadline_changed'] = False
             tasks.append(task)
             included.add(key)
@@ -393,23 +392,11 @@ def run_test():
     print('통합 알림 테스트 발송 성공')
 
 
-# 모델 독립적인 실행 흐름: 모델 호출은 analyzer.py에서 담당합니다.
-# 오늘 22:00 예약 이후에 새로 쓰거나 수정한 대화가 없는지 확인
+# 모델 독립적인 실행 흐름: 모델 호출은 기존 analyzer.py에서 담당합니다.
+# 반응 추가·삭제는 메시지 작성/수정 시간만으로 감지할 수 없으므로 다시 분석
+# 기존 함수 이름은 유지합니다.
 def is_up_to_date(config, messages):
-    test = config['mode'] == 'test'
-    channel = get_test_channel() if test else os.environ['SLACK_CHANNEL_ID']
-    send_at = int(datetime.now(KST).replace(hour=22, minute=0, second=0, microsecond=0).timestamp())
-    created = [
-        item['date_created'] for item in get_scheduled_messages(channel)
-        if int(item['post_at']) == send_at and item.get('text', '').startswith(
-            tag('테스트') if test else ('*데일리 미션*', '*오늘 하루 요약*'))
-    ]
-    if not created:
-        return False
-    return all(
-        max(float(m['id']), float(m.get('edited') or 0)) < max(created)
-        for m in messages
-    )
+    return False
 
 
 def run_pipeline(analyze_json, preview=False):
@@ -423,13 +410,12 @@ def run_pipeline(analyze_json, preview=False):
     from history import collect_operating_messages
     members = load_members()
     data = collect_operating_messages(config)
-    # 자동 실행에서만 적용 (직접 실행하면 항상 새로 만듦)
+    # 자동 실행에서도 반응만 변경된 경우를 놓치지 않습니다.
     if (not preview and os.getenv('GITHUB_EVENT_NAME') == 'schedule'
             and is_up_to_date(config, data['operating_messages'])):
         print('새 대화가 없어 기존 예약을 유지합니다.')
         return
     prompt, reverse = build_analysis_prompt(data, members)
-
     if not data['operating_messages']:
         analyze_json = lambda _: {'decisions': [], 'discussions': [], 'tasks': [], 'pending_tasks': []}
     print('수집한 대화 수:', len(data['operating_messages']))
@@ -441,7 +427,9 @@ def run_pipeline(analyze_json, preview=False):
             analysis = restore_analysis(result, reverse)
             break
         except (OSError, ValueError, RuntimeError) as error:
-            print(f'분석 실패 ({attempt}/3): {type(error).__name__}')
+            # 상태 코드만 기록하고 API 키, 요청 주소, 원문은 출력하지 않음
+            print(f'분석 실패 ({attempt}/3): {type(error).__name__}, '
+                  f'HTTP 상태 코드: {getattr(error, "code", "없음")}')
             if attempt == 3:
                 raise RuntimeError('분석 실패: 기존 예약을 변경하지 않습니다.') from None
             time.sleep(10 * attempt)
