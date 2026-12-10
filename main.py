@@ -142,9 +142,12 @@ def build_analysis_prompt(data, members):
 - 담당자를 임의로 지정하지 않습니다. 업무 수행에 필요한 세부 조건은 유지합니다.
 - 완료되거나 취소된 업무는 tasks와 pending_tasks 모두에서 제외합니다.
 - completed_by는 해당 메시지에 체크 반응을 남긴 등록 팀원의 식별자 목록입니다.
-- 해당 업무 지시 메시지에 담당자 본인이 체크했고 완료 대상이 명확하면 해당 담당자의 업무만 완료 처리합니다.
-- 공통 업무에서는 체크하지 않은 담당자의 업무만 남깁니다. 전원이 완료했다면 해당 업무는 제외합니다.
-- 체크한 사람이 담당자가 아니거나, 여러 업무 중 어느 업무를 완료했는지 불명확하면 임의로 완료 처리하지 않습니다.
+- 체크 반응으로만 완료된 업무는 담당자별 항목을 그대로 반환합니다. 실제 체크 사용자와의 대조 및 제거는 Python이 담당합니다.
+- assignment_message_id에는 해당 업무를 가장 최근에 지시하거나 재개한 사람 메시지의 message_id를 그대로 사용합니다.
+- check_message_id에는 해당 업무 하나의 완료를 의미하는 체크 반응이 있는 메시지의 message_id를 그대로 사용합니다. 없다면 null입니다.
+- 같은 업무를 여러 담당자가 맡았다면 assignment_message_id와 check_message_id를 동일하게 반환합니다. 담당자별 체크 여부로 ID를 달리하지 않습니다.
+- 체크 메시지가 여러 업무를 포함해 완료 대상이 불명확하거나 재개 이전의 메시지라면 check_message_id는 null입니다.
+- check_users_incomplete가 true이면 일부 사용자만 확인되었다는 뜻입니다. 체크 개수로 사용자를 추측하지 않습니다.
 - 완료를 알리는 실제 대화도 반영합니다. 이후 재요청·재개된 업무는 최신 상태를 따릅니다.
 - 같은 업무와 같은 마감기한을 가진 담당자는 동일한 업무 내용 및 마감기한 표현을 사용하되, 담당자별 항목으로 반환합니다.
 - 신규 및 변경 업무만 tasks에 포함합니다.
@@ -168,7 +171,7 @@ def build_analysis_prompt(data, members):
 {
   "decisions": [{"content": "결정 사항", "changed": false}],
   "discussions": [{"content": "논의 중인 사항", "changed": false}],
-  "tasks": [{"owner": "MEMBER_01", "content": "업무 내용", "deadline": "마감기한", "source_time": "원본 메시지 ISO 시간", "content_changed": false, "deadline_changed": false}],
+  "tasks": [{"owner": "MEMBER_01", "content": "업무 내용", "deadline": "마감기한", "source_time": "원본 메시지 ISO 시간", "assignment_message_id": "업무 지시 메시지 ID", "check_message_id": null, "content_changed": false, "deadline_changed": false}],
   "pending_tasks": []
 }
 pending_tasks의 항목도 tasks와 같은 형식입니다. 해당 내용이 없으면 빈 배열을 사용합니다.
@@ -223,13 +226,77 @@ def restore_analysis(result, reverse):
             status = item.get('status', 'pending')
             if status in ('completed', 'cancelled'):
                 continue
+            assignment_id = item.get('assignment_message_id')
+            check_id = item.get('check_message_id')
+            for value in (assignment_id, check_id):
+                if value is not None and not isinstance(value, str):
+                    raise ValueError('메시지 ID는 문자열 또는 null이어야 합니다.')
             restored[key].append({
+                'assignment_message_id': assignment_id,
+                'check_message_id': check_id,
                 'owner': reverse[owner], 'content': content,
                 'deadline': restore_text(deadline), 'source_time': source_time,
                 'content_changed': item.get('content_changed') is True,
                 'deadline_changed': item.get('deadline_changed') is True
             })
     return restored
+
+
+# 체크 반응을 실제 담당자 ID와 대조하여 완료 업무를 최종 제외
+# AI의 완료 판단뿐 아니라 원본 메시지에 기록된 반응을 직접 사용합니다.
+def apply_completion_checks(analysis, data, members):
+    messages = {
+        m['id']: m for group in data.values() for m in group
+        if isinstance(m.get('id'), str)
+    }
+    keys = ('tasks', 'pending_tasks')
+    items = [task for key in keys for task in analysis.get(key, [])]
+
+    def work_key(task):
+        info = deadline_info(task.get('deadline'), task['source_time'])
+        return (task.get('assignment_message_id'),
+                ' '.join(task['content'].split()),
+                info['deadline'] or info['display'])
+
+    # 동일 업무의 일부 항목에서 체크 메시지 ID가 누락되더라도
+    # 같은 최신 지시와 업무, 마감기한이 확인된 경우에만 공유합니다.
+    evidence = {}
+    message_tasks = {}
+    for task in items:
+        assignment = task.get('assignment_message_id')
+        check = task.get('check_message_id')
+        original = messages.get(assignment)
+        checked = messages.get(check)
+        if not original or original.get('source') != 'human' or not checked:
+            continue
+        try:
+            if float(check) < float(assignment):
+                continue
+        except ValueError:
+            continue
+        if not checked.get('completed_by'):
+            continue
+        key = work_key(task)
+        evidence.setdefault(key, set()).add(check)
+        message_tasks.setdefault(check, set()).add(key)
+
+    # 하나의 체크 메시지가 서로 다른 업무를 가리키면 자동 제거하지 않습니다.
+    removed = set()
+    for key in keys:
+        remaining = []
+        for task in analysis.get(key, []):
+            work = work_key(task)
+            owner = identify_member(task.get('owner', ''), members)
+            candidates = evidence.get(work, set())
+            valid = [mid for mid in candidates if len(message_tasks[mid]) == 1]
+            # 여러 후보 중 하나라도 본인 체크가 확인되면 완료 (최신 지시 이후만)
+            if owner and any(owner[1] in messages[mid].get('completed_by', []) for mid in valid):
+                removed.add((owner[1], work))
+                continue
+            remaining.append(task)
+        analysis[key] = remaining
+    print('체크 반응으로 제외한 담당자별 업무 수:', len(removed))
+    return analysis
 
 
 # 마감기한 출력 형식
@@ -302,7 +369,8 @@ def build_message(analysis, members, mode='test', daily_time=None):
 def add_daily_mission(message, now):
     if now.weekday() >= 5:
         return message
-    mission = '*데일리 미션*\n데일리 미션 수행 및 제출 `(마감기한 : 오늘 24:00)`'
+    date_text = now.astimezone(KST).strftime('%m/%d')
+    mission = f'*데일리 미션*\n데일리 미션 수행 및 제출 `(마감기한 : {date_text} 24:00)`'
     return mission + '\n\n' + message if message else mission
 
 
@@ -425,6 +493,7 @@ def run_pipeline(analyze_json, preview=False):
         try:
             result = analyze_json(prompt)
             analysis = restore_analysis(result, reverse)
+            analysis = apply_completion_checks(analysis, data, members)
             break
         except (OSError, ValueError, RuntimeError) as error:
             # 상태 코드만 기록하고 API 키, 요청 주소, 원문은 출력하지 않음
