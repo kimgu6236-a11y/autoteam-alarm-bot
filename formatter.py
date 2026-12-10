@@ -15,9 +15,10 @@ def clean_text(value):
 
 # 담당자별 업무 알림 형식
 def format_task(task, members, mode="test"):
-    owner = format_member(
-        task["owner"], members, mode
-    )
+    if task.get("status") in ("completed", "cancelled"):
+        return None
+
+    owner = format_member(task.get("owner", ""), members, mode)
 
     # 등록되지 않은 담당자 제외
     if owner is None:
@@ -27,13 +28,10 @@ def format_task(task, members, mode="test"):
         owner = clean_text(owner)
 
     content = clean_text(task.get("content"))
-
     if not content:
         return None
 
-    deadline = clean_text(
-        task.get("deadline") or "미정"
-    )
+    deadline = clean_text(task.get("deadline") or "미정")
 
     # 업무 내용 변경 표시
     if task.get("content_changed") is True:
@@ -41,7 +39,6 @@ def format_task(task, members, mode="test"):
 
     # 마감기한 변경 표시
     deadline_label = "마감기한"
-
     if task.get("deadline_changed") is True:
         deadline_label += "[변경]"
 
@@ -53,72 +50,51 @@ def format_task(task, members, mode="test"):
 
 # 여러 업무를 하나의 메시지로 구성
 def format_tasks(tasks, members, mode="test"):
-    lines = []
-
-    for task in tasks:
-        line = format_task(task, members, mode)
-
-        if line:
-            lines.append(line)
-
-    if not lines:
-        return ""
-
-    return "*담당자별 할 일*\n\n" + "\n".join(lines)
+    return format_task_sections(tasks, members, mode)
 
 
-# 전원 공통 업무는 한 줄로 묶고, 나머지는 담당자별로 모아서 표시
+# 전원 여부와 관계없이 동일한 업무와 마감기한의 담당자를 묶어서 표시
 def format_task_sections(tasks, members, mode="test"):
-    def key(task):
-        return (
-            " ".join(task["content"].split()), task.get("deadline"),
-            task.get("content_changed"), task.get("deadline_changed")
-        )
-
     order = list(members)
-    owners = {}
+    groups = {}
+
     for task in tasks:
-        member = identify_member(task["owner"], members)
-        if member:
-            owners.setdefault(key(task), {})[member[0]] = task
+        if task.get("status") in ("completed", "cancelled"):
+            continue
 
-    common = {
-        k: v for k, v in owners.items()
-        if len(members) > 1 and len(v) == len(members)
-    }
-    sections = []
+        member = identify_member(task.get("owner", ""), members)
+        content = " ".join(str(task.get("content") or "").split())
+        deadline = " ".join(str(task.get("deadline") or "미정").split())
+        if member is None or not content:
+            continue
 
-    if common:
-        title = "*공통 할 일*"
-        # 실제 채널에서는 팀원만 멘션 (운영진 제외)
-        if mode == "live":
-            title += " " + " ".join(f"<@{uid}>" for uid in members.values())
-        lines = []
-        for group in common.values():
-            line = format_task(next(iter(group.values())), members, mode)
-            if line:
-                lines.append("- " + line.split(" : ", 1)[1])
-        sections.append(title + "\n" + "\n".join(lines))
+        # 변경 여부가 None/False이거나 서로 달라도 같은 업무는 묶습니다.
+        key = (content, deadline)
+        group = groups.setdefault(key, {
+            "owners": set(), "content": content, "deadline": deadline,
+            "content_changed": False, "deadline_changed": False
+        })
+        group["owners"].add(member[0])
 
-    rest = sorted(
-        (
-            t for t in tasks
-            if identify_member(t["owner"], members) and key(t) not in common
-        ),
-        key=lambda t: order.index(identify_member(t["owner"], members)[0])
-    )
-    # 한 담당자의 업무는 한 줄에 모아서 표시
-    by_owner = {}
-    for task in rest:
+        # 한 사람이라도 변경 사항이 있으면 묶인 업무에 변경 표시
+        for flag in ("content_changed", "deadline_changed"):
+            group[flag] = group[flag] or task.get(flag) is True
+
+    # 같은 담당자 조합의 여러 업무는 기존처럼 한 줄에 모아서 표시
+    by_owners = {}
+    for group in groups.values():
+        owners = tuple(name for name in order if name in group["owners"])
+        task = dict(group, owner=owners[0])
         line = format_task(task, members, mode)
         if line:
-            owner, body = line.split(" : ", 1)
-            by_owner.setdefault(owner, []).append(body)
+            by_owners.setdefault(owners, []).append(line.split(" : ", 1)[1])
 
-    if by_owner:
-        sections.append("*담당자별 할 일*\n\n" + "\n".join(
-            owner + " : " + " / ".join(bodies)
-            for owner, bodies in by_owner.items()
-        ))
+    lines = []
+    for owners, bodies in sorted(by_owners.items(),
+                                  key=lambda item: tuple(order.index(n) for n in item[0])):
+        names = [format_member(name, members, mode) for name in owners]
+        if mode != "live":
+            names = [clean_text(name) for name in names]
+        lines.append(", ".join(names) + " : " + " / ".join(bodies))
 
-    return "\n\n".join(sections)
+    return "*담당자별 할 일*\n\n" + "\n".join(lines) if lines else ""
