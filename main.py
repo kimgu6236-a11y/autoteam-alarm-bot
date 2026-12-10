@@ -1,5 +1,6 @@
 import os
 import json
+import time
 import urllib.request
 import urllib.parse
 from datetime import datetime, timedelta, timezone
@@ -396,6 +397,36 @@ def run_test():
     print('통합 알림 테스트 발송 성공')
 
 
+# 모델 독립적인 실행 흐름: 외부 AI 서비스 연결은 포함하지 않습니다.
+def run_pipeline(analyze_json):
+    config = get_config()
+    if not can_run(config):
+        print('봇 운영 기간이 아니거나 중지 상태입니다.')
+        return
+    if not callable(analyze_json):
+        raise RuntimeError('분석 모델이 연결되지 않았습니다. 예약은 변경하지 않습니다.')
+
+    from history import collect_operating_messages
+    members = load_members()
+    data = collect_operating_messages(config)
+    prompt, reverse = build_analysis_prompt(data, members)
+
+    # 일시적인 실행 실패 또는 잘못된 JSON은 최대 3회 시도합니다.
+    for attempt in range(1, 4):
+        try:
+            result = analyze_json(prompt)
+            analysis = restore_analysis(result, reverse)
+            break
+        except (OSError, ValueError, RuntimeError) as error:
+            print(f'분석 실패 ({attempt}/3): {type(error).__name__}')
+            if attempt == 3:
+                raise RuntimeError('분석 실패: 기존 예약을 변경하지 않습니다.') from None
+            time.sleep(2 ** (attempt - 1))
+
+    # 검증 성공 이후에만 예약을 변경합니다. Slack 발송 자체는 재시도하지 않습니다.
+    run_daily(analysis)
+
+
 if __name__ == '__main__':
     action = os.getenv('BOT_ACTION', 'test')
     if action == 'stop':
@@ -406,5 +437,7 @@ if __name__ == '__main__':
         print('봇 운영 중지 요청 처리 완료')
     elif action == 'test':
         run_test()
+    elif action == 'run':
+        run_pipeline(None)
     else:
-        raise RuntimeError('실제 AI 분석 연결이 아직 완료되지 않았습니다.')
+        raise RuntimeError('지원하지 않는 BOT_ACTION입니다.')
