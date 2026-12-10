@@ -9,7 +9,7 @@ from members import (
     load_members, identify_member, make_private_payload
 )
 from deadlines import deadline_info
-from formatter import format_tasks, clean_text
+from formatter import format_task_sections, clean_text
 from bot_config import get_config, can_run
 
 KST = timezone(timedelta(hours=9))
@@ -142,6 +142,8 @@ def build_analysis_prompt(data, members):
 - [사용자]는 팀원이 아닌 운영진 등입니다. 이들의 발언은 요약과 팀원 업무의 근거로 사용하되, 이들이 할 일은 어떤 항목에도 포함하지 않고 팀원에게 대신 배정하지 않습니다.
 - 담당자를 임의로 지정하지 않습니다. 업무 수행에 필요한 세부 조건은 유지합니다.
 - 완료되거나 취소된 업무는 제외합니다.
+- 전원, 모두, 각자 등 팀원 전체가 해야 하는 업무는 registered_members 전원에게 한 항목씩 만들고, content, deadline, source_time을 글자까지 똑같이 작성합니다.
+- 같은 업무는 tasks와 pending_tasks에서 content를 똑같이 작성하고, 한 사람에게 중복해서 넣지 않습니다.
 - 신규 및 변경 업무만 tasks에 포함합니다.
 - 현재 운영 기간에 확인된 미완료 업무는 변경 여부와 관계없이 pending_tasks에 포함합니다.
 - 변경된 업무는 최신 상태만 반환합니다.
@@ -268,6 +270,10 @@ def build_message(analysis, members, mode='test', daily_time=None):
         task['deadline'] = format_deadline(deadline_info(task.get('deadline'), task['source_time']))
         tasks.append(task)
         included.add(key)
+    new_sources = {
+        (identify_member(t['owner'], members), t['source_time'], t['deadline'])
+        for t in tasks
+    }
     if daily_time is not None:
         for item in analysis.get('pending_tasks', []):
             if item.get('status') in ('completed', 'cancelled'):
@@ -280,10 +286,12 @@ def build_message(analysis, members, mode='test', daily_time=None):
             if info['reminder_at'] != daily_time:
                 continue
             task['deadline'] = format_deadline(info)
+            if (identify_member(task['owner'], members), task['source_time'], task['deadline']) in new_sources:
+                continue
             task['content_changed'] = task['deadline_changed'] = False
             tasks.append(task)
             included.add(key)
-    task_message = format_tasks(tasks, members, mode)
+    task_message = format_task_sections(tasks, members, mode)
     if task_message:
         sections.append(task_message)
     return '*오늘 하루 요약*\n\n' + '\n\n'.join(sections) if sections else ''
@@ -298,7 +306,7 @@ def add_daily_mission(message, now):
 
 def schedule_task_reminders(tasks, members, config, channel):
     now = datetime.now(KST)
-    planned = []
+    by_time = {}
     daily_time = now.replace(hour=22, minute=0, second=0, microsecond=0)
     next_check = (now + timedelta(days=1)).replace(hour=21, minute=30, second=0, microsecond=0)
     for item in tasks:
@@ -315,7 +323,11 @@ def schedule_task_reminders(tasks, members, config, channel):
             continue
         task['deadline'] = format_deadline(info)
         task['content_changed'] = task['deadline_changed'] = False
-        body = format_tasks([task], members, config['mode'])
+        by_time.setdefault(send_at, []).append(task)
+
+    planned = []
+    for send_at, due in by_time.items():
+        body = format_task_sections(due, members, config['mode'])
         if not body:
             continue
         message = '*마감 2시간 전 알림*\n\n' + body
@@ -380,28 +392,29 @@ def run_test():
     if any(name in private_text for name in names):
         raise RuntimeError('가명 처리 검사 실패: 팀원 이름이 남아 있습니다.')
     alias_by_name = {name: alias for alias, name in reverse.items()}
-    # 인원 수와 관계없이 가상 업무 4개를 배정
-    owners = [names[i % len(names)] for i in range(4)]
-    aliases = [alias_by_name[name] for name in owners]
-    for alias in alias_by_name.values():
+    aliases = [alias_by_name[name] for name in names]
+    for alias in aliases:
         if alias not in prompt:
             raise RuntimeError('가명 처리 검사 실패: 팀원 식별자가 누락되었습니다.')
     print('가명 처리 검사 성공 (가상 메시지의 이름, Slack ID 및 식별자 검사)')
     raw = {
         'decisions': [{'content': '팀 업무 관리에 노션 활용'}],
         'discussions': [{'content': '자동화 업무 우선순위 선정'}],
-        'tasks': [
-            {'owner': aliases[0], 'content': '기업 분석 자료 작성', 'deadline': '내일 오후 6시', 'source_time': stamp},
-            {'owner': aliases[1], 'content': '기업 분석 및 경쟁사 조사', 'deadline': '오늘까지', 'source_time': stamp, 'content_changed': True},
-            {'owner': aliases[2], 'content': '자동화 사례 조사', 'deadline': '내일까지', 'source_time': stamp, 'deadline_changed': True},
-            {'owner': aliases[3], 'content': '노션 템플릿 제작', 'deadline': '최대한 빨리', 'source_time': stamp}
-        ],
+        'tasks': [],
         'pending_tasks': []
     }
+    samples = [
+        ('기업 분석 자료 작성', '내일 오후 6시'), ('경쟁사 조사', '오늘까지'),
+        ('자동화 사례 조사', '내일까지'), ('노션 템플릿 제작', '최대한 빨리')
+    ]
+    for i, alias in enumerate(aliases):
+        content, deadline = samples[i % len(samples)]
+        raw['tasks'].append({'owner': alias, 'content': content, 'deadline': deadline, 'source_time': stamp})
+    for alias in aliases:
+        raw['tasks'].append({'owner': alias, 'content': '회의록 확인', 'deadline': '내일까지', 'source_time': stamp})
     raw['pending_tasks'] = [dict(task) for task in raw['tasks']]
-    raw['pending_tasks'].append({'owner': aliases[0], 'content': '기존 회의 자료 검토', 'deadline': '오늘까지', 'source_time': stamp})
     analysis = restore_analysis(raw, reverse)
-    if [task['owner'] for task in analysis['tasks']] != owners:
+    if [task['owner'] for task in analysis['tasks']] != names * 2:
         raise RuntimeError('담당자 복원 검사 실패')
     print('담당자 복원 검사 성공')
     daily_time = now.replace(hour=22, minute=0, second=0, microsecond=0)
