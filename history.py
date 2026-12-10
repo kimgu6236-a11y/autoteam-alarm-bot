@@ -1,4 +1,3 @@
-
 import os
 import json
 import urllib.request
@@ -37,6 +36,28 @@ def slack_api(method, params=None):
     return result
 
 
+# 스레드 답글 수집 (첫 항목인 원글은 제외)
+def collect_replies(thread_ts):
+
+    replies = []
+    cursor = ""
+
+    while True:
+        params = {"channel": CHANNEL_ID, "ts": thread_ts, "limit": 100}
+
+        if cursor:
+            params["cursor"] = cursor
+
+        result = slack_api("conversations.replies", params)
+        replies.extend(
+            m for m in result.get("messages", []) if m.get("ts") != thread_ts
+        )
+        cursor = result.get("response_metadata", {}).get("next_cursor", "")
+
+        if not cursor:
+            return replies
+
+
 # 지정된 기간의 슬랙 메시지 수집
 def collect_messages(oldest, latest):
 
@@ -60,7 +81,14 @@ def collect_messages(oldest, latest):
             "conversations.history", params
         )
 
-        for msg in result.get("messages", []):
+        batch = list(result.get("messages", []))
+
+        # 스레드 답글도 수집
+        for parent in result.get("messages", []):
+            if parent.get("reply_count"):
+                batch.extend(collect_replies(parent["ts"]))
+
+        for msg in batch:
 
             ts = msg.get("ts")
             text = msg.get("text", "").strip()
@@ -84,7 +112,7 @@ def collect_messages(oldest, latest):
                     continue
 
                 if msg.get("subtype") not in (
-                    None, "file_share", "me_message"
+                    None, "file_share", "me_message", "thread_broadcast"
                 ):
                     continue
 
