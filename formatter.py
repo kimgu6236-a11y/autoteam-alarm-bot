@@ -53,7 +53,7 @@ def format_tasks(tasks, members, mode="test"):
     return format_task_sections(tasks, members, mode)
 
 
-# 전원 여부와 관계없이 동일한 업무와 마감기한의 담당자를 묶어서 표시
+# 전원이 맡은 동일 업무만 공통 할 일로 분류하고 나머지는 담당자별로 표시
 def format_task_sections(tasks, members, mode="test"):
     order = list(members)
     groups = {}
@@ -68,33 +68,53 @@ def format_task_sections(tasks, members, mode="test"):
         if member is None or not content:
             continue
 
-        # 변경 여부가 None/False이거나 서로 달라도 같은 업무는 묶습니다.
+        # 같은 업무와 마감기한으로 분류하되 변경 표시는 담당자별로 유지
         key = (content, deadline)
-        group = groups.setdefault(key, {
-            "owners": set(), "content": content, "deadline": deadline,
+        group = groups.setdefault(key, {})
+        record = group.setdefault(member[0], {
+            "owner": member[0], "content": content, "deadline": deadline,
             "content_changed": False, "deadline_changed": False
         })
-        group["owners"].add(member[0])
-
-        # 한 사람이라도 변경 사항이 있으면 묶인 업무에 변경 표시
         for flag in ("content_changed", "deadline_changed"):
-            group[flag] = group[flag] or task.get(flag) is True
+            record[flag] = record[flag] or task.get(flag) is True
 
-    # 같은 담당자 조합의 여러 업무는 기존처럼 한 줄에 모아서 표시
-    by_owners = {}
+    common = []
+    by_owner = {name: [] for name in order}
+
     for group in groups.values():
-        owners = tuple(name for name in order if name in group["owners"])
-        task = dict(group, owner=owners[0])
-        line = format_task(task, members, mode)
-        if line:
-            by_owners.setdefault(owners, []).append(line.split(" : ", 1)[1])
+        # 전원이 아직 맡고 있는 업무만 공통 할 일로 표시
+        if len(order) > 1 and set(group) == set(order):
+            task = dict(group[order[0]])
+            for flag in ("content_changed", "deadline_changed"):
+                task[flag] = any(record[flag] for record in group.values())
+            line = format_task(task, members, mode)
+            if line:
+                common.append(line.split(" : ", 1)[1])
+            continue
 
+        # 일부 담당자가 겹쳐도 이름을 묶지 않고 각자의 목록에 추가
+        for name in order:
+            if name not in group:
+                continue
+            line = format_task(group[name], members, mode)
+            if line:
+                by_owner[name].append(line.split(" : ", 1)[1])
+
+    # 한 담당자의 여러 업무를 한 줄에 모으되 마감기한은 업무별 표시
     lines = []
-    for owners, bodies in sorted(by_owners.items(),
-                                  key=lambda item: tuple(order.index(n) for n in item[0])):
-        names = [format_member(name, members, mode) for name in owners]
+    for name in order:
+        if not by_owner[name]:
+            continue
+        owner = format_member(name, members, mode)
         if mode != "live":
-            names = [clean_text(name) for name in names]
-        lines.append(", ".join(names) + " : " + " / ".join(bodies))
+            owner = clean_text(owner)
+        lines.append(owner + " : " + " / ".join(by_owner[name]))
 
-    return "*담당자별 할 일*\n\n" + "\n".join(lines) if lines else ""
+    # 내용이 있는 항목만 표시
+    sections = []
+    if common:
+        sections.append("*공통 할 일*\n\n" + "\n".join(common))
+    if lines:
+        sections.append("*담당자별 할 일*\n\n" + "\n".join(lines))
+
+    return "\n\n".join(sections)
