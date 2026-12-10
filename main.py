@@ -267,7 +267,10 @@ def build_message(analysis, members, mode='test', daily_time=None):
         key = task_key(task, members)
         if key is None or key in included:
             continue
-        task['deadline'] = format_deadline(deadline_info(task.get('deadline'), task['source_time']))
+        info = deadline_info(task.get('deadline'), task['source_time'])
+        if daily_time and info['deadline'] and info['deadline'] <= daily_time:
+            continue
+        task['deadline'] = format_deadline(info)
         tasks.append(task)
         included.add(key)
     new_sources = {
@@ -283,7 +286,7 @@ def build_message(analysis, members, mode='test', daily_time=None):
             if key is None or key in included:
                 continue
             info = deadline_info(task.get('deadline'), task['source_time'])
-            if info['reminder_at'] != daily_time:
+            if info['deadline'] and info['deadline'] <= daily_time:
                 continue
             task['deadline'] = format_deadline(info)
             if (identify_member(task['owner'], members), task['source_time'], task['deadline']) in new_sources:
@@ -302,39 +305,6 @@ def add_daily_mission(message, now):
         return message
     mission = '*데일리 미션*\n데일리 미션 수행 및 제출 `(마감기한 : 오늘 24:00)`'
     return mission + '\n\n' + message if message else mission
-
-
-def schedule_task_reminders(tasks, members, config, channel):
-    now = datetime.now(KST)
-    by_time = {}
-    daily_time = now.replace(hour=22, minute=0, second=0, microsecond=0)
-    next_check = (now + timedelta(days=1)).replace(hour=21, minute=30, second=0, microsecond=0)
-    for item in tasks:
-        task = dict(item)
-        if task.get('status') in ('completed', 'cancelled'):
-            continue
-        info = deadline_info(task.get('deadline'), task['source_time'])
-        send_at = info['reminder_at']
-        if info['deadline'] is None or send_at <= now:
-            continue
-        if send_at == daily_time or send_at >= next_check:
-            continue
-        if config['end'] and send_at >= config['end']:
-            continue
-        task['deadline'] = format_deadline(info)
-        task['content_changed'] = task['deadline_changed'] = False
-        by_time.setdefault(send_at, []).append(task)
-
-    planned = []
-    for send_at, due in by_time.items():
-        body = format_task_sections(due, members, config['mode'])
-        if not body:
-            continue
-        message = '*마감 2시간 전 알림*\n\n' + body
-        if config['mode'] == 'test':
-            message = tag('테스트') + message
-        planned.append((send_at, message))
-    return planned
 
 
 def run_daily(analysis):
@@ -362,7 +332,6 @@ def run_daily(analysis):
         if mode == 'test':
             message = tag('테스트') + message
         planned.append((send_at, message))
-    planned.extend(schedule_task_reminders(analysis['pending_tasks'], members, config, channel))
     sync_scheduled_messages(channel, planned)
 
 
