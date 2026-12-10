@@ -73,6 +73,8 @@ def collect_reactions(msg):
         result = slack_api("reactions.get", {
             "channel": CHANNEL_ID, "timestamp": msg["ts"], "full": "true"
         })
+        # 상세 조회 결과도 모든 사용자를 제공한다고 보장되지 않습니다.
+        # 최신 응답을 사용하고, 확인할 수 없는 사용자 ID는 추정하지 않습니다.
         reactions = result.get("message", {}).get("reactions") or []
 
     normalized = []
@@ -84,6 +86,14 @@ def collect_reactions(msg):
             "count": reaction.get("count", len(users))
         })
     return normalized
+
+
+# 체크 반응의 사용자 목록이 불완전한지 확인
+def incomplete_check_users(reactions):
+    return any(
+        r["name"] in COMPLETION_REACTIONS and r["count"] > len(r["users"])
+        for r in reactions
+    )
 
 
 # 체크 개수로 사용자를 추정하지 않고 실제 확인된 사용자만 반환합니다.
@@ -151,6 +161,9 @@ def collect_messages(oldest, latest):
                 ):
                     continue
 
+            # 같은 메시지가 스레드와 채널에 중복 등장해도 한 번만 처리
+            if ts in messages:
+                continue
             reactions = collect_reactions(msg)
             messages[ts] = {
                 "id": ts,
@@ -165,7 +178,8 @@ def collect_messages(oldest, latest):
                 "edited": msg.get("edited", {}).get("ts"),
                 "thread_ts": msg.get("thread_ts"),
                 "reactions": reactions,
-                "completed_by": completion_users(reactions)
+                "completed_by": completion_users(reactions),
+                "check_users_incomplete": incomplete_check_users(reactions)
             }
         cursor = result.get(
             "response_metadata", {}
@@ -232,6 +246,12 @@ def collect_operating_messages(config, diagnostic=False):
         elif msg["source"] == "bot":
             data["previous_outputs"].append(msg)
 
+    # 실제 사용자 목록 누락 여부만 기록 (ID 및 채팅 원문은 출력하지 않음)
+    incomplete = sum(
+        bool(m.get("check_users_incomplete"))
+        for group in data.values() for m in group
+    )
+    print("체크 반응 사용자 목록 불완전 메시지 수:", incomplete)
     return data
 
 
