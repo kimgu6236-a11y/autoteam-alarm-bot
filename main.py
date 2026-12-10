@@ -30,6 +30,12 @@ def slack_api(method, params):
     return result
 
 
+# 여러 팀의 테스트 알림이 같은 DM에서 섞이지 않도록 팀 이름 표시
+def tag(title):
+    label = os.getenv('TEAM_LABEL', '')
+    return f'*[{title} {label}]*\n\n' if label else f'*[{title}]*\n\n'
+
+
 def get_test_channel():
     return slack_api('conversations.open', {
         'users': os.environ['TEST_USER_ID']
@@ -87,7 +93,10 @@ def sync_scheduled_messages(channel, planned):
     outdated = []
     for item in get_scheduled_messages(channel):
         text = item.get('text', '')
-        body = text.removeprefix('*[테스트]*\n\n')
+        # 테스트 DM에서는 같은 팀의 예약만 정리
+        if os.getenv('BOT_MODE', '').strip().lower() == 'test' and not text.startswith(tag('테스트')):
+            continue
+        body = text.removeprefix(tag('테스트'))
         if not body.startswith(('*데일리 미션*', '*오늘 하루 요약*', '*마감 2시간 전 알림*')):
             continue
         key = (int(item['post_at']), text)
@@ -130,6 +139,7 @@ def build_analysis_prompt(data, members):
 
 [담당자별 업무]
 - 등록된 MEMBER 식별자만 담당자로 사용합니다. 식별자를 변경하지 않습니다.
+- [사용자]는 팀원이 아닌 운영진 등입니다. 이들의 발언은 요약과 팀원 업무의 근거로 사용하되, 이들이 할 일은 어떤 항목에도 포함하지 않고 팀원에게 대신 배정하지 않습니다.
 - 담당자를 임의로 지정하지 않습니다. 업무 수행에 필요한 세부 조건은 유지합니다.
 - 완료되거나 취소된 업무는 제외합니다.
 - 신규 및 변경 업무만 tasks에 포함합니다.
@@ -310,7 +320,7 @@ def schedule_task_reminders(tasks, members, config, channel):
             continue
         message = '*마감 2시간 전 알림*\n\n' + body
         if config['mode'] == 'test':
-            message = '*[테스트]*\n\n' + message
+            message = tag('테스트') + message
         planned.append((send_at, message))
     return planned
 
@@ -338,7 +348,7 @@ def run_daily(analysis):
     planned = []
     if message:
         if mode == 'test':
-            message = '*[테스트]*\n\n' + message
+            message = tag('테스트') + message
         planned.append((send_at, message))
     planned.extend(schedule_task_reminders(analysis['pending_tasks'], members, config, channel))
     sync_scheduled_messages(channel, planned)
@@ -370,8 +380,10 @@ def run_test():
     if any(name in private_text for name in names):
         raise RuntimeError('가명 처리 검사 실패: 팀원 이름이 남아 있습니다.')
     alias_by_name = {name: alias for alias, name in reverse.items()}
-    aliases = [alias_by_name[name] for name in names]
-    for alias in aliases:
+    # 인원 수와 관계없이 가상 업무 4개를 배정
+    owners = [names[i % len(names)] for i in range(4)]
+    aliases = [alias_by_name[name] for name in owners]
+    for alias in alias_by_name.values():
         if alias not in prompt:
             raise RuntimeError('가명 처리 검사 실패: 팀원 식별자가 누락되었습니다.')
     print('가명 처리 검사 성공 (가상 메시지의 이름, Slack ID 및 식별자 검사)')
@@ -389,12 +401,12 @@ def run_test():
     raw['pending_tasks'] = [dict(task) for task in raw['tasks']]
     raw['pending_tasks'].append({'owner': aliases[0], 'content': '기존 회의 자료 검토', 'deadline': '오늘까지', 'source_time': stamp})
     analysis = restore_analysis(raw, reverse)
-    if [task['owner'] for task in analysis['tasks']] != names:
+    if [task['owner'] for task in analysis['tasks']] != owners:
         raise RuntimeError('담당자 복원 검사 실패')
     print('담당자 복원 검사 성공')
     daily_time = now.replace(hour=22, minute=0, second=0, microsecond=0)
     message = add_daily_mission(build_message(analysis, members, 'test', daily_time=daily_time), now)
-    message = '*[테스트 - 가상의 업무]*\n\n' + message
+    message = tag('테스트 - 가상의 업무') + message
     slack_api('chat.postMessage', {'channel': get_test_channel(), 'text': message, 'link_names': 0})
     print('통합 알림 테스트 발송 성공')
 
@@ -438,7 +450,7 @@ def run_pipeline(analyze_json, preview=False):
         ) or '전달할 내용이 없습니다.'
         slack_api('chat.postMessage', {
             'channel': get_test_channel(),
-            'text': '*[미리보기]*\n\n' + message, 'link_names': 0
+            'text': tag('미리보기') + message, 'link_names': 0
         })
         print('미리보기 DM 발송 성공')
         return
