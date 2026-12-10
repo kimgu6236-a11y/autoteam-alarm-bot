@@ -1,5 +1,4 @@
-
-from members import format_member
+from members import format_member, identify_member
 
 
 # Slack 특수문자 및 의도하지 않은 멘션 방지
@@ -66,3 +65,60 @@ def format_tasks(tasks, members, mode="test"):
         return ""
 
     return "*담당자별 할 일*\n\n" + "\n".join(lines)
+
+
+# 전원 공통 업무는 한 줄로 묶고, 나머지는 담당자별로 모아서 표시
+def format_task_sections(tasks, members, mode="test"):
+    def key(task):
+        return (
+            " ".join(task["content"].split()), task.get("deadline"),
+            task.get("content_changed"), task.get("deadline_changed")
+        )
+
+    order = list(members)
+    owners = {}
+    for task in tasks:
+        member = identify_member(task["owner"], members)
+        if member:
+            owners.setdefault(key(task), {})[member[0]] = task
+
+    common = {
+        k: v for k, v in owners.items()
+        if len(members) > 1 and len(v) == len(members)
+    }
+    sections = []
+
+    if common:
+        title = "*공통 할 일*"
+        # 실제 채널에서는 팀원만 멘션 (운영진 제외)
+        if mode == "live":
+            title += " " + " ".join(f"<@{uid}>" for uid in members.values())
+        lines = []
+        for group in common.values():
+            line = format_task(next(iter(group.values())), members, mode)
+            if line:
+                lines.append("- " + line.split(" : ", 1)[1])
+        sections.append(title + "\n" + "\n".join(lines))
+
+    rest = sorted(
+        (
+            t for t in tasks
+            if identify_member(t["owner"], members) and key(t) not in common
+        ),
+        key=lambda t: order.index(identify_member(t["owner"], members)[0])
+    )
+    # 한 담당자의 업무는 한 줄에 모아서 표시
+    by_owner = {}
+    for task in rest:
+        line = format_task(task, members, mode)
+        if line:
+            owner, body = line.split(" : ", 1)
+            by_owner.setdefault(owner, []).append(body)
+
+    if by_owner:
+        sections.append("*담당자별 할 일*\n\n" + "\n".join(
+            owner + " : " + " / ".join(bodies)
+            for owner, bodies in by_owner.items()
+        ))
+
+    return "\n\n".join(sections)
