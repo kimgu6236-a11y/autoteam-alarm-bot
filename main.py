@@ -193,7 +193,9 @@ def restore_analysis(result, reverse):
                 continue
             owner = item.get('owner')
             if not isinstance(owner, str) or owner not in reverse:
-                raise ValueError('등록되지 않은 담당자 식별자')
+                # 항목 하나 때문에 전체 알림이 실패하지 않도록 제외
+                print('등록되지 않은 담당자의 업무 제외')
+                continue
             source_time = item.get('source_time')
             if not isinstance(source_time, str):
                 raise ValueError('원본 메시지 시간이 없습니다.')
@@ -397,8 +399,8 @@ def run_test():
     print('통합 알림 테스트 발송 성공')
 
 
-# 모델 독립적인 실행 흐름: 외부 AI 서비스 연결은 포함하지 않습니다.
-def run_pipeline(analyze_json):
+# 모델 독립적인 실행 흐름: 모델 호출은 analyzer.py에서 담당합니다.
+def run_pipeline(analyze_json, preview=False):
     config = get_config()
     if not can_run(config):
         print('봇 운영 기간이 아니거나 중지 상태입니다.')
@@ -411,6 +413,10 @@ def run_pipeline(analyze_json):
     data = collect_operating_messages(config)
     prompt, reverse = build_analysis_prompt(data, members)
 
+    if not data['operating_messages']:
+        analyze_json = lambda _: {'decisions': [], 'discussions': [], 'tasks': [], 'pending_tasks': []}
+    print('수집한 대화 수:', len(data['operating_messages']))
+
     # 일시적인 실행 실패 또는 잘못된 JSON은 최대 3회 시도합니다.
     for attempt in range(1, 4):
         try:
@@ -421,7 +427,21 @@ def run_pipeline(analyze_json):
             print(f'분석 실패 ({attempt}/3): {type(error).__name__}')
             if attempt == 3:
                 raise RuntimeError('분석 실패: 기존 예약을 변경하지 않습니다.') from None
-            time.sleep(2 ** (attempt - 1))
+            time.sleep(10 * attempt)
+
+    # 미리보기: 예약 없이 테스트 DM으로 바로 발송
+    if preview:
+        now = datetime.now(KST)
+        daily_time = now.replace(hour=22, minute=0, second=0, microsecond=0)
+        message = add_daily_mission(
+            build_message(analysis, members, 'test', daily_time=daily_time), now
+        ) or '전달할 내용이 없습니다.'
+        slack_api('chat.postMessage', {
+            'channel': get_test_channel(),
+            'text': '*[미리보기]*\n\n' + message, 'link_names': 0
+        })
+        print('미리보기 DM 발송 성공')
+        return
 
     # 검증 성공 이후에만 예약을 변경합니다. Slack 발송 자체는 재시도하지 않습니다.
     run_daily(analysis)
@@ -437,7 +457,8 @@ if __name__ == '__main__':
         print('봇 운영 중지 요청 처리 완료')
     elif action == 'test':
         run_test()
-    elif action == 'run':
-        run_pipeline(None)
+    elif action in ('run', 'preview'):
+        from analyzer import analyze_json
+        run_pipeline(analyze_json, preview=action == 'preview')
     else:
         raise RuntimeError('지원하지 않는 BOT_ACTION입니다.')
