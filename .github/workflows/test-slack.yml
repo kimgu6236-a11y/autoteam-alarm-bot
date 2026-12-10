@@ -1,19 +1,19 @@
-
 name: Slack Bot Control
 
 on:
   workflow_dispatch:
     inputs:
       action:
-        description: '실행할 기능'
+        description: '실행할 기능 (run: 모델 연결 전에는 발송하지 않음)'
         required: true
         type: choice
         default: test
         options:
           - test
           - stop
+          - run
 
-  # AI 연결 완료 후 활성화
+  # 모델 연결 및 검증 완료 후에만 활성화
   # schedule:
   #   - cron: '30 12 * * *'
 
@@ -45,12 +45,9 @@ jobs:
           SLACK_CHANNEL_ID: ${{ secrets.SLACK_CHANNEL_ID }}
           TEST_USER_ID: ${{ secrets.TEST_USER_ID }}
           TEAM_MEMBERS: ${{ secrets.TEAM_MEMBERS }}
-
           BOT_ACTIVE: ${{ vars.BOT_ACTIVE }}
           BOT_START_DATE: ${{ vars.BOT_START_DATE }}
           BOT_OPERATING_DAYS: ${{ vars.BOT_OPERATING_DAYS }}
           BOT_MODE: ${{ vars.BOT_MODE }}
-
           BOT_ACTION: ${{ inputs.action || 'run' }}
-
         run: python3 main.py
