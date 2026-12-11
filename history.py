@@ -13,8 +13,11 @@ SOURCE_CHANNEL_ID = os.getenv("SOURCE_CHANNEL_ID", "")
 
 KST = timezone(timedelta(hours=9))
 REFERENCE_DAYS = 3
-# 체크 표시만 완료 후보로 취급합니다. 👍 등은 제외합니다.
-COMPLETION_REACTIONS = {"white_check_mark", "heavy_check_mark", "ballot_box_with_check"}
+# 체크와 따봉만 완료로 취급합니다. 👀 등 다른 반응이나 반응 없음은 미완료입니다.
+COMPLETION_REACTIONS = {
+    "white_check_mark", "heavy_check_mark", "ballot_box_with_check",
+    "+1", "thumbsup"
+}
 
 
 # Slack API 통신
@@ -68,7 +71,7 @@ def collect_reactions(channel, msg):
 
     # Slack이 사용자 목록 일부만 반환한 체크 반응은 상세 조회합니다.
     if any(
-        r.get("name") in COMPLETION_REACTIONS
+        r.get("name", "").split("::")[0] in COMPLETION_REACTIONS
         and r.get("count", 0) > len(set(r.get("users") or []))
         for r in reactions
     ):
@@ -83,7 +86,7 @@ def collect_reactions(channel, msg):
     for reaction in reactions:
         users = sorted(set(reaction.get("users") or []))
         normalized.append({
-            "name": reaction.get("name", ""),
+            "name": reaction.get("name", "").split("::")[0],
             "users": users,
             "count": reaction.get("count", len(users))
         })
