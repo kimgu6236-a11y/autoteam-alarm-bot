@@ -124,6 +124,11 @@ def sync_scheduled_messages(channel, planned):
 
 def build_analysis_prompt(data, members, config=None):
     payload, reverse = make_private_payload(data, members)
+    # 반응 정보는 AI가 담당자로 오해하지 않도록 보내지 않음 (완료 판정은 Python)
+    for group in payload['messages'].values():
+        for message in group:
+            message.pop('completed_by', None)
+            message.pop('check_users_incomplete', None)
     payload['current_time'] = datetime.now(KST).isoformat()
     if config is not None:
         payload['operating_start'] = config['start'].isoformat()
@@ -151,20 +156,13 @@ def build_analysis_prompt(data, members, config=None):
 [담당자별 업무]
 - 등록된 MEMBER 식별자만 담당자로 사용합니다. 식별자를 변경하지 않습니다.
 - '해야 할 일' 목록의 각 항목, '~해 주세요', '알려 주세요', '댓글로 남겨 주세요', '~님이 전달' 같은 요청은 모두 업무입니다. 긴 공지나 회의 정리 글 안에 있어도 빠짐없이 tasks와 pending_tasks에 넣습니다. 담당자가 따로 없으면 전원의 업무입니다.
-- 반응(completed_by)이 달려 있다는 이유로 항목을 빼지 않습니다. 담당자별 완료 여부는 Python이 판단합니다.
 - 담당자를 임의로 지정하지 않습니다. 업무 수행에 필요한 세부 조건은 유지합니다.
 - 전원, 모두, 각자, 팀원들처럼 팀 전체에게 요청했거나 대상 지정 없이 모두가 해야 하는 일은 임의 지정이 아닙니다. registered_members 전원에게 한 항목씩 만들고 content와 마감기한을 똑같이 작성합니다.
 - [사용자]는 운영진 등 팀원이 아닌 사람입니다. 이들이 팀원에게 요청한 일은 업무에 포함하고, 이들 자신의 할 일은 제외합니다.
 - 팀원이 스스로 하겠다고 말한 일은 그 팀원의 업무입니다.
 - 완료되거나 취소된 업무는 tasks와 pending_tasks 모두에서 제외합니다.
-- 이 지시문에서 '체크 반응'은 체크 표시와 따봉(👍)을 뜻합니다. 눈(👀) 등 다른 반응은 확인만 한 것이며, 반응이 없는 경우와 함께 완료 근거가 아닙니다. 완료했다는 대화가 없다면 미완료로 봅니다.
-- completed_by는 해당 메시지에 체크 반응을 남긴 등록 팀원의 식별자 목록입니다.
-- 체크 반응으로만 완료된 업무는 담당자별 항목을 그대로 반환합니다. 실제 체크 사용자와의 대조 및 제거는 Python이 담당합니다.
-- assignment_message_id에는 해당 업무를 가장 최근에 지시하거나 재개한 사람 메시지의 message_id를 그대로 사용합니다.
-- check_message_id에는 해당 업무 하나의 완료를 의미하는 체크 반응이 있는 메시지의 message_id를 그대로 사용합니다. 없다면 null입니다.
-- 같은 업무를 여러 담당자가 맡았다면 assignment_message_id와 check_message_id를 동일하게 반환합니다. 담당자별 체크 여부로 ID를 달리하지 않습니다.
-- 체크 메시지가 여러 업무를 포함해 완료 대상이 불명확하거나 재개 이전의 메시지라면 check_message_id는 null입니다.
-- check_users_incomplete가 true이면 일부 사용자만 확인되었다는 뜻입니다. 체크 개수로 사용자를 추측하지 않습니다.
+- 이모지 반응에 의한 완료 판정은 Python이 담당합니다. 반응을 추측하지 말고, 요청받은 담당자 전원의 업무를 반환합니다.
+- assignment_message_id에는 해당 업무를 가장 최근에 지시하거나 재개한 사람 메시지의 message_id를 그대로 사용합니다. check_message_id는 항상 null입니다.
 - 완료를 알리는 실제 대화도 반영합니다. 이후 재요청·재개된 업무는 최신 상태를 따릅니다.
 - 같은 업무와 같은 마감기한을 가진 담당자는 동일한 업무 내용 및 마감기한 표현을 사용하되, 담당자별 항목으로 반환합니다.
 - 현재 운영 기간에 새로 지시되거나 실질적으로 변경된 업무만 tasks에 포함합니다. 단순 재언급된 기존 업무, 완료·취소된 업무, 알림 발송 시점에 마감기한이 지난 업무는 제외합니다.
@@ -350,50 +348,30 @@ def apply_completion_checks(analysis, data, members):
         if isinstance(m.get('id'), str)
     }
     keys = ('tasks', 'pending_tasks')
-    items = [task for key in keys for task in analysis.get(key, [])]
 
-    def work_key(task):
-        info = deadline_info(task.get('deadline'), task['source_time'])
-        return (task.get('assignment_message_id'),
-                ' '.join(task['content'].split()),
-                info['deadline'] or info['display'])
-
-    # 동일 업무의 일부 항목에서 체크 메시지 ID가 누락되더라도
-    # 같은 최신 지시와 업무, 마감기한이 확인된 경우에만 공유합니다.
-    evidence = {}
-    message_tasks = {}
-    for task in items:
+    # 업무를 지시·변경한 메시지(또는 이후 완료 메시지)에 본인이 반응했으면 완료.
+    # 한 메시지에 업무가 여러 개면 반응한 사람의 해당 메시지 업무를 모두 완료 처리합니다.
+    def done_by(task, user_id):
         assignment = task.get('assignment_message_id')
-        check = task.get('check_message_id')
-        original = messages.get(assignment)
-        checked = messages.get(check)
-        if not original or original.get('source') != 'human' or not checked:
-            continue
+        activity = task.get('activity_message_id') or assignment
         try:
-            # 이전 기간 체크나 변경 이전 체크를 최신 업무의 완료 근거로 사용하지 않습니다.
-            activity = task.get('activity_message_id') or assignment
-            if float(check) < max(float(assignment), float(activity)):
-                continue
-        except ValueError:
-            continue
-        if not checked.get('completed_by'):
-            continue
-        key = work_key(task)
-        evidence.setdefault(key, set()).add(check)
-        message_tasks.setdefault(check, set()).add(key)
+            latest = max(float(assignment), float(activity))
+        except (TypeError, ValueError):
+            return False
+        for mid in (assignment, activity, task.get('check_message_id')):
+            message = messages.get(mid)
+            # 업무가 바뀌기 전 메시지의 반응은 인정하지 않습니다.
+            if message and float(mid) >= latest and user_id in message.get('completed_by', []):
+                return True
+        return False
 
-    # 하나의 체크 메시지가 서로 다른 업무를 가리키면 자동 제거하지 않습니다.
     removed = set()
     for key in keys:
         remaining = []
         for task in analysis.get(key, []):
-            work = work_key(task)
             owner = identify_member(task.get('owner', ''), members)
-            candidates = evidence.get(work, set())
-            valid = [mid for mid in candidates if len(message_tasks[mid]) == 1]
-            # 여러 후보 중 하나라도 본인 체크가 확인되면 완료 (최신 지시 이후만)
-            if owner and any(owner[1] in messages[mid].get('completed_by', []) for mid in valid):
-                removed.add((owner[1], work))
+            if owner and done_by(task, owner[1]):
+                removed.add((owner[1], task.get('assignment_message_id'), task['content']))
                 continue
             remaining.append(task)
         analysis[key] = remaining
