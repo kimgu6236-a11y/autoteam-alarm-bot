@@ -54,7 +54,7 @@ def format_tasks(tasks, members, mode="test"):
 
 
 # 전원이 맡은 동일 업무만 공통 할 일로 분류하고 나머지는 담당자별로 표시
-def format_task_sections(tasks, members, mode="test"):
+def format_task_sections(tasks, members, mode="test", only=None):
     order = list(members)
     groups = {}
 
@@ -103,7 +103,8 @@ def format_task_sections(tasks, members, mode="test"):
     # 한 담당자의 여러 업무를 한 줄에 모으되 마감기한은 업무별 표시
     lines = []
     for name in order:
-        if not by_owner[name]:
+        # only가 있으면 해당 담당자의 업무만 표시 (공통 업무는 유지)
+        if not by_owner[name] or (only and name != only):
             continue
         owner = format_member(name, members, mode)
         if mode != "live":
