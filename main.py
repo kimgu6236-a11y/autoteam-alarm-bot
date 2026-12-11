@@ -37,10 +37,12 @@ def tag(title):
     return f'*[{title} {label}]*\n\n' if label else f'*[{title}]*\n\n'
 
 
+def get_dm_channel(user_id):
+    return slack_api('conversations.open', {'users': user_id})['channel']['id']
+
+
 def get_test_channel():
-    return slack_api('conversations.open', {
-        'users': os.environ['TEST_USER_ID']
-    })['channel']['id']
+    return get_dm_channel(os.environ['TEST_USER_ID'])
 
 
 def get_scheduled_messages(channel):
@@ -98,7 +100,7 @@ def sync_scheduled_messages(channel, planned):
         if os.getenv('BOT_MODE', '').strip().lower() == 'test' and not text.startswith(tag('테스트')):
             continue
         body = text.removeprefix(tag('테스트'))
-        if not body.startswith(('*데일리 미션*', '*오늘 하루 요약*', '*마감 2시간 전 알림*')):
+        if not body.startswith(('*데일리 미션*', '*오늘 하루 요약*', '*업무 알림*', '*마감 2시간 전 알림*')):
             continue
         key = (int(item['post_at']), text)
         if key in desired and key not in kept:
@@ -446,7 +448,7 @@ def task_key(task, members):
     return member[1], ' '.join(task['content'].split()), info['deadline'] or info['display']
 
 
-def build_message(analysis, members, mode='test', daily_time=None):
+def build_message(analysis, members, mode='test', daily_time=None, owner=None):
     sections = []
     summary_count = 0
     for key, title in [('decisions', '결정 사항'), ('discussions', '논의 및 공유 사항')]:
@@ -496,14 +498,35 @@ def build_message(analysis, members, mode='test', daily_time=None):
             task['content_changed'] = task['deadline_changed'] = False
             tasks.append(task)
             included.add(key)
-    task_message = format_task_sections(tasks, members, mode)
-    if task_message:
-        sections.append(task_message)
+    # owner가 있으면 개인 DM용 업무만, 없으면 채널용 요약만 반환
     # 대화 원문 및 개인정보 없이 실제 출력까지 남은 항목 수만 기록합니다.
     print('마감기한 경과로 제외한 담당자별 업무 수:', len(expired))
     print('최종 요약 항목 수:', summary_count)
     print('최종 출력 대상 담당자별 업무 수:', len(tasks))
+    if owner:
+        body = format_task_sections(tasks, members, mode, only=owner)
+        return '*업무 알림*\n\n' + body if body else ''
     return '*오늘 하루 요약*\n\n' + '\n\n'.join(sections) if sections else ''
+
+
+# (받는 사람, 메시지) 목록. 받는 사람이 None이면 팀 채널
+def build_outputs(analysis, members, mode, daily_time, now):
+    outputs = []
+    summary = add_daily_mission(build_message(analysis, members, mode, daily_time=daily_time), now)
+    if summary:
+        outputs.append((None, summary))
+    for name in members:
+        message = build_message(analysis, members, mode, daily_time=daily_time, owner=name)
+        if message:
+            outputs.append((name, message))
+    return outputs
+
+
+# 테스트 DM에서는 원래 받는 사람을 함께 표시
+def label_recipient(name, message):
+    if not name:
+        return message
+    return message.replace('*업무 알림*', f'*업무 알림* (받는 사람: {name})', 1)
 
 
 def add_daily_mission(message, now):
@@ -511,6 +534,8 @@ def add_daily_mission(message, now):
         return message
     date_text = now.astimezone(KST).strftime('%m/%d')
     mission = f'*데일리 미션*\n데일리 미션 수행 및 제출 `(마감기한 : {date_text} 24:00)`'
+    if now.astimezone(KST).weekday() == 4:
+        mission += f'\n주간 CFR 작성 `(마감기한 : {date_text} 24:00)`'
     return mission + '\n\n' + message if message else mission
 
 
@@ -532,14 +557,20 @@ def run_daily(analysis):
             raise ValueError('잘못된 분석 결과: ' + key)
     members = load_members()
     mode = config['mode']
-    channel = get_test_channel() if mode == 'test' else os.environ['SLACK_CHANNEL_ID']
-    message = add_daily_mission(build_message(analysis, members, mode, daily_time=send_at), now)
-    planned = []
-    if message:
-        if mode == 'test':
-            message = tag('테스트') + message
-        planned.append((send_at, message))
-    sync_scheduled_messages(channel, planned)
+    outputs = build_outputs(analysis, members, mode, send_at, now)
+    if mode == 'test':
+        # 테스트: 모든 알림을 내 DM으로만 예약
+        sync_scheduled_messages(get_test_channel(), [
+            (send_at, tag('테스트') + label_recipient(name, message))
+            for name, message in outputs
+        ])
+        return
+    messages = dict(outputs)
+    targets = [(None, os.environ['SLACK_CHANNEL_ID'])]
+    targets += [(name, get_dm_channel(user_id)) for name, user_id in members.items()]
+    for name, channel in targets:
+        # 내용이 없어진 대상의 이전 예약도 정리
+        sync_scheduled_messages(channel, [(send_at, messages[name])] if name in messages else [])
 
 
 # 실제 채팅/외부 모델을 사용하지 않는 통합 테스트
@@ -594,9 +625,10 @@ def run_test():
         raise RuntimeError('담당자 복원 검사 실패')
     print('담당자 복원 검사 성공')
     daily_time = now.replace(hour=22, minute=0, second=0, microsecond=0)
-    message = add_daily_mission(build_message(analysis, members, 'test', daily_time=daily_time), now)
-    message = tag('테스트 - 가상의 업무') + message
-    slack_api('chat.postMessage', {'channel': get_test_channel(), 'text': message, 'link_names': 0})
+    channel = get_test_channel()
+    for name, message in build_outputs(analysis, members, 'test', daily_time, now):
+        text = tag('테스트 - 가상의 업무') + label_recipient(name, message)
+        slack_api('chat.postMessage', {'channel': channel, 'text': text, 'link_names': 0})
     print('통합 알림 테스트 발송 성공')
 
 
@@ -665,13 +697,13 @@ def run_pipeline(analyze_json, preview=False):
     if preview:
         now = datetime.now(KST)
         daily_time = max(now, now.replace(hour=22, minute=0, second=0, microsecond=0))
-        message = add_daily_mission(
-            build_message(analysis, members, 'test', daily_time=daily_time), now
-        ) or '전달할 내용이 없습니다.'
-        slack_api('chat.postMessage', {
-            'channel': get_test_channel(),
-            'text': tag('미리보기') + message, 'link_names': 0
-        })
+        outputs = build_outputs(analysis, members, 'test', daily_time, now)
+        channel = get_test_channel()
+        for name, message in outputs or [(None, '전달할 내용이 없습니다.')]:
+            slack_api('chat.postMessage', {
+                'channel': channel,
+                'text': tag('미리보기') + label_recipient(name, message), 'link_names': 0
+            })
         print('미리보기 DM 발송 성공')
         return
 
@@ -686,6 +718,8 @@ if __name__ == '__main__':
             raise RuntimeError('BOT_ACTIVE를 false로 변경해주세요.')
         cancel_scheduled_messages(os.environ['SLACK_CHANNEL_ID'])
         cancel_scheduled_messages(get_test_channel())
+        for user_id in load_members().values():
+            cancel_scheduled_messages(get_dm_channel(user_id))
         print('봇 운영 중지 요청 처리 완료')
     elif action == 'test':
         run_test()
