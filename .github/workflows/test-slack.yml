@@ -13,15 +13,6 @@ on:
           - preview
           - stop
           - run
-      team:
-        description: '대상 팀'
-        required: true
-        type: choice
-        default: all
-        options:
-          - all
-          - '1'
-          - '2'
 
   # 18:07 KST에 먼저 예약하고, 21:07 KST에 최신 내용으로 교체
   schedule:
@@ -39,11 +30,6 @@ jobs:
   bot:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        suffix: ${{ fromJSON(inputs.team == '1' && '[""]' || inputs.team == '2' && '["_2"]' || '["","_2"]') }}
 
     steps:
       - name: Load repository
@@ -58,10 +44,10 @@ jobs:
       - name: Run Slack bot
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
-          SLACK_CHANNEL_ID: ${{ secrets[format('SLACK_CHANNEL_ID{0}', matrix.suffix)] }}
+          SLACK_CHANNEL_ID: ${{ secrets.SLACK_CHANNEL_ID }}
+          SOURCE_CHANNEL_ID: ${{ secrets.SLACK_CHANNEL_ID_2 }}
           TEST_USER_ID: ${{ secrets.TEST_USER_ID }}
-          TEAM_MEMBERS: ${{ secrets[format('TEAM_MEMBERS{0}', matrix.suffix)] }}
-          TEAM_LABEL: ${{ matrix.suffix == '' && '1팀' || '2팀' }}
+          TEAM_MEMBERS: ${{ secrets.TEAM_MEMBERS }}
           AI_API_KEY: ${{ secrets.AI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           BOT_ACTIVE: ${{ vars.BOT_ACTIVE }}
