@@ -21,6 +21,7 @@ jobs:
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
           SLACK_CHANNEL_ID: ${{ secrets.SLACK_CHANNEL_ID }}
+          SOURCE_CHANNEL_ID: ${{ secrets.SLACK_CHANNEL_ID_2 }}
 
           BOT_ACTIVE: ${{ vars.BOT_ACTIVE }}
           BOT_START_DATE: ${{ vars.BOT_START_DATE }}
