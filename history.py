@@ -8,6 +8,8 @@ from bot_config import get_config, can_run
 
 TOKEN = os.environ["SLACK_BOT_TOKEN"]
 CHANNEL_ID = os.environ["SLACK_CHANNEL_ID"]
+# 읽기만 하는 추가 채널 (여기에는 메시지를 보내지 않음)
+SOURCE_CHANNEL_ID = os.getenv("SOURCE_CHANNEL_ID", "")
 
 KST = timezone(timedelta(hours=9))
 REFERENCE_DAYS = 3
@@ -38,13 +40,13 @@ def slack_api(method, params=None):
 
 
 # 스레드 답글 수집 (첫 항목인 원글은 제외)
-def collect_replies(thread_ts):
+def collect_replies(channel, thread_ts):
 
     replies = []
     cursor = ""
 
     while True:
-        params = {"channel": CHANNEL_ID, "ts": thread_ts, "limit": 100}
+        params = {"channel": channel, "ts": thread_ts, "limit": 100}
 
         if cursor:
             params["cursor"] = cursor
@@ -61,7 +63,7 @@ def collect_replies(thread_ts):
 
 
 # 이모지 반응 및 실제 반응 사용자 수집
-def collect_reactions(msg):
+def collect_reactions(channel, msg):
     reactions = msg.get("reactions") or []
 
     # Slack이 사용자 목록 일부만 반환한 체크 반응은 상세 조회합니다.
@@ -71,7 +73,7 @@ def collect_reactions(msg):
         for r in reactions
     ):
         result = slack_api("reactions.get", {
-            "channel": CHANNEL_ID, "timestamp": msg["ts"], "full": "true"
+            "channel": channel, "timestamp": msg["ts"], "full": "true"
         })
         # 상세 조회 결과도 모든 사용자를 제공한다고 보장되지 않습니다.
         # 최신 응답을 사용하고, 확인할 수 없는 사용자 ID는 추정하지 않습니다.
@@ -106,7 +108,7 @@ def completion_users(reactions):
 
 
 # 지정된 기간의 슬랙 메시지 수집
-def collect_messages(oldest, latest):
+def collect_messages(channel, oldest, latest):
 
     messages = {}
     cursor = ""
@@ -114,7 +116,7 @@ def collect_messages(oldest, latest):
     while True:
 
         params = {
-            "channel": CHANNEL_ID,
+            "channel": channel,
             "oldest": str(oldest),
             "latest": str(latest),
             "inclusive": "true",
@@ -132,7 +134,7 @@ def collect_messages(oldest, latest):
         # 스레드 답글도 수집
         for parent in result.get("messages", []):
             if parent.get("reply_count"):
-                batch.extend(collect_replies(parent["ts"]))
+                batch.extend(collect_replies(channel, parent["ts"]))
 
         for msg in batch:
 
@@ -164,7 +166,7 @@ def collect_messages(oldest, latest):
             # 같은 메시지가 스레드와 채널에 중복 등장해도 한 번만 처리
             if ts in messages:
                 continue
-            reactions = collect_reactions(msg)
+            reactions = collect_reactions(channel, msg)
             messages[ts] = {
                 "id": ts,
                 "user": msg.get("user"),
@@ -226,9 +228,19 @@ def collect_operating_messages(config, diagnostic=False):
     )
 
     messages = collect_messages(
-        reference_start.timestamp(),
-        now.timestamp()
+        CHANNEL_ID, reference_start.timestamp(), now.timestamp()
     )
+
+    # 추가 채널에서는 사람 메시지만 합칩니다.
+    if SOURCE_CHANNEL_ID and SOURCE_CHANNEL_ID != CHANNEL_ID:
+        extra = collect_messages(
+            SOURCE_CHANNEL_ID, reference_start.timestamp(), now.timestamp()
+        )
+        print("추가 채널 사람 메시지 수:", sum(m["source"] == "human" for m in extra))
+        messages = sorted(
+            messages + [m for m in extra if m["source"] == "human"],
+            key=lambda msg: float(msg["id"])
+        )
 
     for msg in messages:
 
